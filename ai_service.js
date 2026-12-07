@@ -21,6 +21,7 @@ const canUseOffscreen = () => typeof chrome !== 'undefined' && !!chrome.offscree
 
 const wrapUserInput = (text) => `--- USER INPUT TO REWRITE ---\n${text}\n--- END USER INPUT ---`;
 const fullInstruction = (systemInstruction) => `${systemInstruction}\n${META_PROMPT}`;
+const cancelled = () => ({ success: false, error: 'Cancelled', errorCode: 'CANCELLED' });
 
 // ============================================================
 // OFFSCREEN PROXY (service worker only)
@@ -114,21 +115,29 @@ async function getBaseSession(instruction) {
 }
 
 /** @returns {Promise<{success: boolean, text?: string, error?: string, errorCode?: string}>} */
-async function generateWithLocalAI(userPrompt, systemInstruction) {
+async function generateWithLocalAI(userPrompt, systemInstruction, signal) {
+    if (signal?.aborted) return cancelled();
     if (!hasLanguageModel() && canUseOffscreen()) {
+        // AbortSignal can't cross runtime messaging; forward the abort as LOCAL_CANCEL instead.
+        const id = crypto.randomUUID();
+        const onAbort = () => chrome.runtime.sendMessage({ target: 'offscreen', type: 'LOCAL_CANCEL', id }).catch(() => {});
+        signal?.addEventListener('abort', onAbort, { once: true });
         try {
-            return await callOffscreen('LOCAL_PROMPT', { userPrompt, systemInstruction });
+            return await callOffscreen('LOCAL_PROMPT', { userPrompt, systemInstruction, id });
         } catch (error) {
             return { success: false, error: 'On-device AI could not be started.', errorCode: 'NANO_UNAVAILABLE' };
+        } finally {
+            signal?.removeEventListener('abort', onAbort);
         }
     }
     let session;
     try {
         const base = await getBaseSession(fullInstruction(systemInstruction));
-        session = await base.clone();
-        const text = await session.prompt(wrapUserInput(userPrompt));
+        session = await base.clone({ signal });
+        const text = await session.prompt(wrapUserInput(userPrompt), { signal });
         return text ? { success: true, text } : { success: false, error: 'Empty response from Gemini Nano', errorCode: 'EMPTY' };
     } catch (error) {
+        if (signal?.aborted) return cancelled();
         return { success: false, error: `Gemini Nano error: ${error.name || 'Error'}`, errorCode: 'UNKNOWN' };
     } finally {
         session?.destroy();
@@ -166,26 +175,29 @@ async function httpError(response, providerName) {
     return { success: false, error: `${providerName} error (HTTP ${status})${detail ? `: ${detail}` : ''}`, errorCode: 'UNKNOWN' };
 }
 
-async function postJson(url, headers, body, providerName) {
+async function postJson(url, headers, body, providerName, signal) {
     let response;
     try {
         response = await fetch(url, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...headers },
-            body: JSON.stringify(body)
+            body: JSON.stringify(body),
+            signal
         });
     } catch (error) {
+        if (signal?.aborted) return { error: cancelled() };
         return { error: { success: false, error: `Could not reach ${providerName}. Check your connection.`, errorCode: 'NETWORK' } };
     }
     if (!response.ok) return { error: await httpError(response, providerName) };
     try {
         return { data: await response.json() };
     } catch (error) {
+        if (signal?.aborted) return { error: cancelled() };
         return { error: { success: false, error: `Invalid response from ${providerName}.`, errorCode: 'UNKNOWN' } };
     }
 }
 
-async function generateWithGemini(userPrompt, systemInstruction, apiKey, model) {
+async function generateWithGemini(userPrompt, systemInstruction, apiKey, model, signal) {
     const { data, error } = await postJson(
         `${GEMINI_API_BASE_URL}/${model}:generateContent`,
         { 'x-goog-api-key': apiKey },
@@ -194,14 +206,15 @@ async function generateWithGemini(userPrompt, systemInstruction, apiKey, model) 
             systemInstruction: { parts: [{ text: fullInstruction(systemInstruction) }] },
             generationConfig: { temperature: 0.7, maxOutputTokens: 2048 }
         },
-        'Gemini'
+        'Gemini',
+        signal
     );
     if (error) return error;
     const text = data.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('');
     return text ? { success: true, text } : { success: false, error: 'Empty response from Gemini', errorCode: 'EMPTY' };
 }
 
-async function generateWithGroq(userPrompt, systemInstruction, apiKey, model) {
+async function generateWithGroq(userPrompt, systemInstruction, apiKey, model, signal) {
     const { data, error } = await postJson(
         GROQ_API_ENDPOINT,
         { Authorization: `Bearer ${apiKey}` },
@@ -214,7 +227,8 @@ async function generateWithGroq(userPrompt, systemInstruction, apiKey, model) {
             temperature: 0.7,
             max_tokens: 2048
         },
-        'Groq'
+        'Groq',
+        signal
     );
     if (error) return error;
     const text = data.choices?.[0]?.message?.content;
@@ -258,7 +272,7 @@ const cleanAIResponse = (text) => {
 /**
  * @returns {Promise<{success: boolean, text?: string, error?: string, errorCode?: string, retryAfter?: number, mode: string}>}
  */
-async function generatePolishedText(userPrompt, systemInstruction) {
+async function generatePolishedText(userPrompt, systemInstruction, signal) {
     let storage;
     try {
         storage = await chrome.storage.sync.get(['geminiApiKey', 'groqApiKey', 'cloudModel', 'aiMode', 'cloudProvider']);
@@ -280,7 +294,7 @@ async function generatePolishedText(userPrompt, systemInstruction) {
                 mode: 'local'
             };
         }
-        return finish(await generateWithLocalAI(userPrompt, systemInstruction), 'local');
+        return finish(await generateWithLocalAI(userPrompt, systemInstruction, signal), 'local');
     }
 
     const provider = storage.cloudProvider === 'groq' ? 'groq' : 'gemini';
@@ -290,8 +304,8 @@ async function generatePolishedText(userPrompt, systemInstruction) {
         return { success: false, error: `${provider === 'groq' ? 'Groq' : 'Gemini'} API key missing`, errorCode: 'NO_KEY', mode: 'cloud' };
     }
     const result = provider === 'groq'
-        ? await generateWithGroq(userPrompt, systemInstruction, apiKey, model)
-        : await generateWithGemini(userPrompt, systemInstruction, apiKey, model);
+        ? await generateWithGroq(userPrompt, systemInstruction, apiKey, model, signal)
+        : await generateWithGemini(userPrompt, systemInstruction, apiKey, model, signal);
     return finish(result, result.success ? `cloud-${provider}` : 'cloud');
 }
 

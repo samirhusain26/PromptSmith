@@ -2,8 +2,8 @@
  * PromptSmith - Background Service Worker
  *
  * - Install defaults and one-time settings migration on update
- * - Opens the options page (action click, OPEN_OPTIONS)
- * - Routes POLISH_TEXT / GET_AI_MODE to the AI service
+ * - Opens the options page (OPEN_OPTIONS)
+ * - Routes POLISH_TEXT / CANCEL_POLISH / GET_AI_MODE to the AI service
  * - Forwards the `polish-prompt` keyboard command to the active tab
  */
 
@@ -12,6 +12,8 @@ import { DEFAULT_SYSTEM_PROMPT, DEFAULT_PERSONA, DEFAULT_CLOUD_PROVIDER, DEFAULT
 import { PERSONAS } from './prompts.js';
 
 const MAX_HISTORY_ENTRIES = 10;
+const CANCELLED = { success: false, error: 'Cancelled', errorCode: 'CANCELLED' };
+const inflight = new Map(); // requestId -> AbortController
 
 async function saveToPromptHistory(entry) {
   try {
@@ -32,8 +34,10 @@ async function saveToPromptHistory(entry) {
 
 chrome.runtime.onInstalled.addListener(async (details) => {
   if (details.reason === 'install') {
+    // Local only when Gemini Nano is ready now; otherwise cloud (contract v2.2).
+    const local = await AIService.checkLocalAIAvailability().catch(() => ({}));
     await chrome.storage.sync.set({
-      aiMode: 'cloud',
+      aiMode: local.state === 'available' ? 'local' : 'cloud',
       cloudProvider: DEFAULT_CLOUD_PROVIDER,
       cloudModel: DEFAULT_GEMINI_MODEL,
       historyEnabled: true,
@@ -53,8 +57,6 @@ chrome.runtime.onInstalled.addListener(async (details) => {
     if (Object.keys(updates).length) await chrome.storage.sync.set(updates);
   }
 });
-
-chrome.action.onClicked.addListener(() => chrome.runtime.openOptionsPage());
 
 chrome.commands.onCommand.addListener(async (command) => {
   if (command !== 'polish-prompt') return;
@@ -83,6 +85,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message.type === 'CANCEL_POLISH') {
+    inflight.get(message.requestId)?.abort();
+    return;
+  }
+
   if (message.type === 'OPEN_OPTIONS') {
     // openOptionsPage() drops the hash, so open the page directly to keep the section.
     const section = typeof message.section === 'string' && message.section.startsWith('#') ? message.section : '';
@@ -96,13 +103,18 @@ async function resolveSystemPrompt() {
   return customPersonaPrompts[persona] || PERSONAS[persona]?.instruction || DEFAULT_SYSTEM_PROMPT;
 }
 
-async function handlePolishText({ text, systemPrompt, test }) {
+async function handlePolishText({ text, systemPrompt, test, requestId }) {
+  const controller = new AbortController();
+  const tracked = typeof requestId === 'string' && requestId;
+  if (tracked) inflight.set(requestId, controller);
   try {
     if (typeof text !== 'string' || !text.trim()) {
       return { success: false, error: 'Nothing to polish.', errorCode: 'EMPTY', mode: 'none' };
     }
     const instruction = systemPrompt || await resolveSystemPrompt();
-    const result = await AIService.generatePolishedText(text, instruction);
+    const result = await AIService.generatePolishedText(text, instruction, controller.signal);
+    // A provider may finish before it sees the abort; a cancelled request still reports CANCELLED.
+    if (controller.signal.aborted) return { ...CANCELLED, mode: result.mode };
     // Settings "Test connection" requests are not user prompts; keep them out of history.
     if (result.success && !test) {
       await saveToPromptHistory({
@@ -116,5 +128,7 @@ async function handlePolishText({ text, systemPrompt, test }) {
   } catch (error) {
     console.error('[PromptSmith] Polish failed:', error.name);
     return { success: false, error: 'Unexpected error while polishing.', errorCode: 'UNKNOWN', mode: 'error' };
+  } finally {
+    if (tracked && inflight.get(requestId) === controller) inflight.delete(requestId);
   }
 }

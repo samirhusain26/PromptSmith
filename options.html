@@ -11,8 +11,11 @@
 
 <body>
   <header class="page-header">
-    <img src="icons/icon48.png" alt="" width="32" height="32">
-    <h1>PromptSmith</h1>
+    <img src="icons/icon48.png" alt="" width="36" height="36">
+    <div>
+      <h1>PromptSmith</h1>
+      <p class="muted small">Settings</p>
+    </div>
   </header>
 
   <nav aria-label="Settings sections" class="toc">
@@ -29,9 +32,10 @@
     <!-- Status -->
     <section id="status" class="card" aria-labelledby="status-h">
       <h2 id="status-h">Status</h2>
-      <p class="status-line"><span id="statusDot" class="dot" aria-hidden="true"></span>
-        <strong id="statusTitle">Checking…</strong></p>
-      <p id="statusDetails" class="muted" aria-live="polite"></p>
+      <p class="status-line" aria-live="polite"><span id="statusDot" class="dot" aria-hidden="true"></span>
+        <strong id="statusTitle">Checking…</strong>
+        <span id="statusDetails" class="muted"></span>
+        <a id="statusFix" href="#provider" hidden>Fix in Provider</a></p>
     </section>
 
     <!-- Provider -->
@@ -81,15 +85,18 @@
     <!-- Personas -->
     <section id="personas" class="card" aria-labelledby="personas-h">
       <h2 id="personas-h">Personas</h2>
-      <label class="field">Active persona
-        <select id="personaSelect"></select>
-      </label>
-      <p id="personaDesc" class="muted small"></p>
-      <label class="field" for="systemPrompt">System prompt</label>
-      <textarea id="systemPrompt" rows="10" spellcheck="false"></textarea>
-      <div class="actions">
-        <button type="button" id="savePrompt" class="primary">Save prompt</button>
-        <button type="button" id="resetPrompt">Reset to default</button>
+      <fieldset>
+        <legend>Active persona <span class="muted small">— used when you polish</span></legend>
+        <div id="personaGrid" class="persona-grid"></div>
+      </fieldset>
+      <div id="promptEditor" class="editor" hidden>
+        <label class="field" for="systemPrompt">System prompt for <span id="editingName"></span></label>
+        <textarea id="systemPrompt" rows="12" spellcheck="false"></textarea>
+        <div class="actions">
+          <button type="button" id="savePrompt" class="primary">Save prompt</button>
+          <button type="button" id="resetPrompt">Reset to default</button>
+          <button type="button" id="closeEditor" class="link">Close</button>
+        </div>
       </div>
       <p id="personaMsg" class="msg" role="status"></p>
     </section>
@@ -138,6 +145,7 @@
         <button type="button" class="primary" data-choose="cloud">Cloud (API key)</button>
         <button type="button" data-choose="local">Local (on device)</button>
       </div>
+      <p id="obHint" class="muted small"></p>
       <button type="button" class="link" data-skip>Skip setup</button>
     </div>
     <div data-step="cloud" hidden>

@@ -43,16 +43,32 @@ function setMsg(el, text, kind = '') {
 
 // ---------------- Status ----------------
 
+// getAIMode's status starts with an emoji; the dot is the only indicator here.
+const plainStatus = (status = '') => status.replace(/^[^\p{L}\p{N}]+/u, '');
+
 async function refreshStatus() {
     const dot = $('statusDot');
     try {
         const { mode, status, details } = await AIService.getAIMode();
-        $('statusTitle').textContent = status;
-        $('statusDetails').textContent = details || '';
-        dot.className = `dot ${mode === 'none' ? 'err' : 'ok'}`;
+        const broken = mode === 'none';
+        $('statusTitle').textContent = plainStatus(status);
+        // When broken, the Provider section explains why; say it once.
+        $('statusDetails').textContent = broken ? '' : details || '';
+        $('statusFix').hidden = !broken;
+        dot.className = `dot ${broken ? 'err' : 'ok'}`;
     } catch {
         $('statusTitle').textContent = 'Could not read status';
+        $('statusDetails').textContent = '';
+        $('statusFix').hidden = true;
         dot.className = 'dot warn';
+    }
+}
+
+async function localState() {
+    try {
+        return (await AIService.checkLocalAIAvailability()).state;
+    } catch {
+        return 'unsupported';
     }
 }
 
@@ -122,10 +138,7 @@ async function testConnection(btn, msgEl) {
 
 // Drives a state text + download button + progress bar; used by the Provider section and onboarding.
 async function renderLocal(stateEl, btn, bar) {
-    let state = 'unsupported';
-    try {
-        ({ state } = await AIService.checkLocalAIAvailability());
-    } catch { /* treat as unsupported */ }
+    const state = await localState();
     stateEl.textContent = LOCAL_TEXT[state] || LOCAL_TEXT.unsupported;
     btn.hidden = state !== 'downloadable';
     bar.hidden = state !== 'downloading';
@@ -158,32 +171,63 @@ const refreshLocal = () => renderLocal($('localState'), $('downloadBtn'), $('dow
 // ---------------- Personas ----------------
 
 let customPrompts = {};
+let editing = null; // persona whose prompt is open in the editor
 
 function promptFor(persona) {
     return customPrompts[persona] || (persona === 'custom' ? CUSTOM_PLACEHOLDER : PRESETS[persona]);
 }
 
-function showPersona(persona) {
-    $('personaSelect').value = persona;
-    $('personaDesc').textContent = PERSONAS[persona]?.description || '';
+function renderPersonas(active) {
+    const cards = Object.entries(PERSONAS).map(([id, p]) => {
+        const card = document.createElement('div');
+        card.className = 'persona-card';
+        const label = document.createElement('label');
+        const radio = Object.assign(document.createElement('input'), { type: 'radio', name: 'persona', value: id, checked: id === active });
+        radio.addEventListener('change', () => {
+            sync.set({ activePersona: id });
+            setMsg($('personaMsg'), `${p.label} is now active.`, 'ok');
+        });
+        const icon = Object.assign(document.createElement('span'), { className: 'p-icon', textContent: p.icon });
+        icon.setAttribute('aria-hidden', 'true');
+        const name = Object.assign(document.createElement('span'), { className: 'p-name', textContent: p.label });
+        const desc = Object.assign(document.createElement('span'), { className: 'p-desc', textContent: p.description });
+        label.append(radio, icon, name, desc);
+        const edit = Object.assign(document.createElement('button'), { type: 'button', className: 'link small', textContent: 'Edit prompt' });
+        edit.setAttribute('aria-label', `Edit ${p.label} prompt`);
+        edit.addEventListener('click', () => openEditor(id));
+        card.append(label, edit);
+        return card;
+    });
+    $('personaGrid').replaceChildren(...cards);
+}
+
+function openEditor(persona) {
+    editing = persona;
+    $('editingName').textContent = PERSONAS[persona].label;
     $('systemPrompt').value = promptFor(persona);
+    $('promptEditor').hidden = false;
+    setMsg($('personaMsg'), '');
+    $('systemPrompt').focus();
+}
+
+function closeEditor() {
+    $('promptEditor').hidden = true;
+    editing = null;
 }
 
 async function savePrompt() {
-    const persona = $('personaSelect').value;
     const text = $('systemPrompt').value.trim();
     if (!text) return setMsg($('personaMsg'), 'The prompt cannot be empty.', 'err');
-    customPrompts[persona] = text;
-    await sync.set({ activePersona: persona, customPersonaPrompts: customPrompts });
-    setMsg($('personaMsg'), `Saved ${PERSONAS[persona].label} prompt.`, 'ok');
+    customPrompts[editing] = text;
+    await sync.set({ customPersonaPrompts: customPrompts });
+    setMsg($('personaMsg'), `Saved ${PERSONAS[editing].label} prompt.`, 'ok');
 }
 
 async function resetPrompt() {
-    const persona = $('personaSelect').value;
-    delete customPrompts[persona];
+    delete customPrompts[editing];
     await sync.set({ customPersonaPrompts: customPrompts });
-    showPersona(persona);
-    setMsg($('personaMsg'), `Reset ${PERSONAS[persona].label} to default.`, 'ok');
+    $('systemPrompt').value = promptFor(editing);
+    setMsg($('personaMsg'), `Reset ${PERSONAS[editing].label} to default.`, 'ok');
 }
 
 // ---------------- Shortcut ----------------
@@ -253,6 +297,18 @@ function obStep(name) {
     if (name === 'local') renderLocal($('obLocalState'), $('obDownload'), $('obProgress'));
 }
 
+// Contract: recommend Local only when the model is ready right now.
+function recommendOnboarding(state) {
+    const [cloudBtn, localBtn] = ['cloud', 'local'].map(m => $('onboarding').querySelector(`[data-choose="${m}"]`));
+    const local = state === 'available';
+    cloudBtn.classList.toggle('primary', !local);
+    localBtn.classList.toggle('primary', local);
+    (local ? localBtn : cloudBtn).parentElement.prepend(local ? localBtn : cloudBtn);
+    $('obHint').textContent = local
+        ? 'Recommended: the on-device model is ready, so prompts never leave this device.'
+        : 'Recommended: Cloud. ' + (LOCAL_TEXT[state] || LOCAL_TEXT.unsupported);
+}
+
 function setupOnboarding() {
     const dialog = $('onboarding');
     dialog.addEventListener('click', async (e) => {
@@ -301,7 +357,9 @@ async function init() {
     // Provider
     const provider = KEY_FIELD[s.cloudProvider] ? s.cloudProvider : DEFAULT_CLOUD_PROVIDER;
     await showProvider(provider, s.cloudModel);
-    showMode(s.aiMode === 'local' ? 'local' : 'cloud');
+    const local = await localState();
+    // Saved mode wins; with none saved, default to Local only if it is ready (contract v2.2).
+    showMode(s.aiMode ? (s.aiMode === 'local' ? 'local' : 'cloud') : (local === 'available' ? 'local' : 'cloud'));
 
     document.querySelectorAll('input[name="aiMode"]').forEach(r => r.addEventListener('change', async () => {
         await sync.set({ aiMode: r.value });
@@ -330,13 +388,8 @@ async function init() {
 
     // Personas
     customPrompts = s.customPersonaPrompts || {};
-    $('personaSelect').replaceChildren(...Object.entries(PERSONAS).map(([id, p]) => new Option(`${p.icon} ${p.label}`, id)));
-    showPersona(PERSONAS[s.activePersona] ? s.activePersona : DEFAULT_PERSONA);
-    $('personaSelect').addEventListener('change', () => {
-        showPersona($('personaSelect').value);
-        setMsg($('personaMsg'), '');
-        sync.set({ activePersona: $('personaSelect').value });
-    });
+    renderPersonas(PERSONAS[s.activePersona] ? s.activePersona : DEFAULT_PERSONA);
+    $('closeEditor').addEventListener('click', closeEditor);
     $('savePrompt').addEventListener('click', savePrompt);
     $('resetPrompt').addEventListener('click', resetPrompt);
 
@@ -363,6 +416,13 @@ async function init() {
     renderHistory();
     chrome.storage.onChanged.addListener((changes, area) => {
         if (area === 'local' && changes.promptHistory) renderHistory();
+        if (area !== 'sync') return;
+        // Keep in step with the toolbar pop-up.
+        const persona = changes.activePersona?.newValue;
+        const radio = persona && document.querySelector(`input[name="persona"][value="${CSS.escape(persona)}"]`);
+        if (radio) radio.checked = true;
+        if (changes.aiMode?.newValue) { showMode(changes.aiMode.newValue === 'local' ? 'local' : 'cloud'); refreshStatus(); }
+        if (changes.enabledSites) siteBoxes.forEach(cb => { cb.checked = changes.enabledSites.newValue?.[cb.value] !== false; });
     });
 
     refreshStatus();
@@ -370,7 +430,10 @@ async function init() {
     followHash();
 
     setupOnboarding();
-    if (!s.hasCompletedOnboarding) $('onboarding').showModal();
+    if (!s.hasCompletedOnboarding) {
+        recommendOnboarding(local);
+        $('onboarding').showModal();
+    }
 }
 
 init();

@@ -1,4 +1,4 @@
-# ✨ PromptSmith v2.1
+# ✨ PromptSmith v2.2
 
 > **Privacy-first prompt refinement for Chrome.** Polish your prompt before you send it to ChatGPT, Claude or Gemini.
 
@@ -6,7 +6,9 @@ PromptSmith runs either **on-device** (Gemini Nano, built into Chrome) or **dire
 
 ## Features
 
-- **Polish button** on ChatGPT, Claude and Gemini, with a chevron menu to switch persona. It is draggable (position is remembered per site; the menu has **Reset position**).
+- **Polish button** on ChatGPT, Claude and Gemini, with a chevron menu to switch persona. It sits at the edge of the prompt box and hides when the box is covered or gone. It is draggable near the prompt box (position is remembered per site; the menu has **Reset position**). Hover it and click **×** to hide it on this tab until reload (`Alt+Shift+P` brings it back), or choose **Hide on this site** in the menu (turn it back on in Settings → Sites).
+- **Toolbar pop-up**: click the PromptSmith icon to see status and switch persona, Cloud/Local, or turn it on/off for the current site. **All settings** opens the full page.
+- **Cancel and persona label**: the button shows the current persona (icon only on narrow screens); while polishing it turns into **Cancel** (or press Escape).
 - **Keyboard shortcut**: `Alt+Shift+P` polishes the prompt box (Settings → Keyboard shortcut opens `chrome://extensions/shortcuts` to change it).
 - **Polish selection**: select part of your prompt and polish just that part; only the selection is replaced.
 - **Undo**: after each polish a "Done" toast offers **Undo** for about 6 seconds to restore your original text.

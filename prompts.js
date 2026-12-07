@@ -159,7 +159,7 @@ export const PERSONAS = {
     custom: {
         icon: '⚙️',
         label: 'Custom',
-        description: 'Your own system prompt from Settings.',
+        description: 'Write your own instructions.',
         instruction: CUSTOM_INSTRUCTION
     }
 };

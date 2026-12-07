@@ -24,3 +24,10 @@
 
 ## Privacy rules
 Never log prompt text or keys. No new hosts beyond Gemini/Groq APIs. Polishing selection replaces only the selection.
+
+## v2.2 additions
+- `POLISH_TEXT` gains `requestId` (string, from content). New `CANCEL_POLISH` `{type, requestId}` -> background aborts that request (fetch AbortController; local: abort signal / destroy the cloned session). A cancelled request resolves `{success:false, errorCode:'CANCELLED'}` and is never saved to history. Content shows nothing for CANCELLED except restoring idle state.
+- Default mode on install: background picks `local` only if `LanguageModel.availability()` is `available`, otherwise `cloud`. Same rule anywhere a default is chosen (onboarding). Existing users keep their saved mode.
+- Toolbar: `action.default_popup = popup.html` (Settings thread owns popup.* and the manifest `action` block this round). `chrome.action.onClicked` is removed from background. Popup reads the active tab URL (activeTab is granted on click) to know the site.
+- storage.local `hintSeen` (bool): content shows its first-use hint once, then sets it.
+- Persona label: content shows the current persona name next to the icon (not just the emoji).

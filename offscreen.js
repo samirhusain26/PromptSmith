@@ -4,6 +4,8 @@
  */
 import { AIService } from './ai_service.js';
 
+const inflight = new Map(); // LOCAL_PROMPT id -> AbortController
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message?.target !== 'offscreen' || sender.id !== chrome.runtime.id) return;
 
@@ -12,7 +14,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         return true;
     }
     if (message.type === 'LOCAL_PROMPT') {
-        AIService.generateWithLocalAI(message.userPrompt, message.systemInstruction).then(sendResponse);
+        const controller = new AbortController();
+        inflight.set(message.id, controller);
+        AIService.generateWithLocalAI(message.userPrompt, message.systemInstruction, controller.signal)
+            .then(sendResponse)
+            .finally(() => inflight.delete(message.id));
         return true;
+    }
+    if (message.type === 'LOCAL_CANCEL') {
+        inflight.get(message.id)?.abort();
     }
 });

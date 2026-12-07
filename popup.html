@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>PromptSmith</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+
+<body>
+  <header>
+    <img src="icons/icon32.png" alt="" width="24" height="24">
+    <h1>PromptSmith</h1>
+  </header>
+
+  <p class="status" aria-live="polite"><span id="dot" class="dot" aria-hidden="true"></span><span id="statusText">Checking…</span></p>
+
+  <fieldset class="seg">
+    <legend>Process prompts</legend>
+    <label><input type="radio" name="aiMode" value="cloud"> ☁️ Cloud</label>
+    <label><input type="radio" name="aiMode" value="local"> 💻 Local</label>
+  </fieldset>
+  <p id="localWhy" class="muted small" hidden></p>
+
+  <fieldset>
+    <legend>Persona</legend>
+    <div id="personas" class="personas"></div>
+  </fieldset>
+
+  <section id="siteRow" class="site">
+    <label id="siteToggle" class="switch" hidden>
+      <span>Show on <strong id="siteName"></strong></span>
+      <input id="siteOn" type="checkbox" role="switch">
+    </label>
+    <p id="siteNone" class="muted small" hidden>Works on ChatGPT, Claude, Gemini.</p>
+  </section>
+
+  <footer>
+    <span class="muted small">Shortcut <kbd id="shortcut">Not set</kbd></span>
+    <button type="button" id="settings" class="link">All settings</button>
+  </footer>
+
+  <script type="module" src="popup.js"></script>
+</body>
+
+</html>

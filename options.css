@@ -1,29 +1,38 @@
 :root {
   color-scheme: light dark;
-  --bg: light-dark(#fff, #1e293b);
-  --card: light-dark(#fff, #1e293b);
-  --subtle: light-dark(#f8fafc, #0f172a);
-  --border: light-dark(#e2e8f0, #475569);
-  --accent: light-dark(#0369a1, #38bdf8);
-  --accent-text: light-dark(#fff, #0f172a);
-  --text: light-dark(#334155, #f1f5f9);
-  --muted: light-dark(#64748b, #94a3b8);
+  /* Brand #00BFFF (icons/icon.svg) is too light for text on white; --accent is a darker/lighter shade per scheme for >=4.5:1. */
+  --brand: #00bfff;
+  --bg: light-dark(#f4f7fa, #0b1220);
+  --card: light-dark(#fff, #131c2e);
+  --subtle: light-dark(#f1f5f9, #0f172a);
+  --border: light-dark(#dde4ec, #2a3750);
+  --accent: light-dark(#006d94, #4fd2ff);
+  --accent-soft: light-dark(#e3f6fd, #0d2a3a);
+  --accent-text: light-dark(#fff, #00202c);
+  --text: light-dark(#1e293b, #e2e8f0);
+  --muted: light-dark(#5b6b80, #94a3b8);
   --ok: light-dark(#0f766e, #2dd4bf);
   --warn: light-dark(#b45309, #f59e0b);
   --err: light-dark(#be123c, #fb7185);
-  --radius: 12px;
+  --radius: 14px;
+  --gap: 16px;
   accent-color: var(--accent);
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 
 body {
   margin: 0 auto;
-  max-width: 760px;
+  max-width: 1000px;
   padding: 24px 16px 64px;
   font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   background: var(--bg);
   color: var(--text);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "head" "nav" "main";
+  column-gap: 32px;
 }
 
 h1, h2 { margin: 0 0 12px; line-height: 1.2; }
@@ -32,43 +41,122 @@ h2 { font-size: 1.1rem; }
 p { margin: 0 0 8px; }
 a { color: var(--accent); }
 
-.page-header { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+.page-header { grid-area: head; display: flex; align-items: center; gap: 12px; margin-bottom: var(--gap); }
 .page-header h1 { margin: 0; }
+.page-header p { margin: 0; }
 
-.toc { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 16px; font-size: .9rem; }
+/* Sticky section nav: horizontal bar on narrow screens, sidebar on wide ones. */
+.toc {
+  grid-area: nav;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  margin: 0 -16px var(--gap);
+  padding: 8px 16px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  font-size: .9rem;
+}
+.toc a {
+  flex: none;
+  padding: 8px 12px;
+  border-radius: 999px;
+  color: var(--muted);
+  text-decoration: none;
+  font-weight: 500;
+}
+.toc a:hover { color: var(--accent); background: var(--accent-soft); }
+
+main { grid-area: main; min-width: 0; }
+
+@media (min-width: 860px) {
+  body {
+    grid-template-columns: 180px minmax(0, 1fr);
+    grid-template-areas: "head head" "nav main";
+    align-items: start;
+  }
+  .toc {
+    top: 24px;
+    flex-direction: column;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  .toc a { border-radius: 8px; }
+}
 
 .card {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   background: var(--card);
   padding: 20px;
-  margin-bottom: 16px;
-  scroll-margin-top: 16px;
+  margin-bottom: var(--gap);
+  scroll-margin-top: 72px;
 }
 .card:target { border-color: var(--accent); }
+.card > :last-child { margin-bottom: 0; }
 
 .muted { color: var(--muted); }
 .small { font-size: .85rem; }
-.msg { min-height: 1.5em; margin-top: 8px; font-size: .9rem; }
+.msg { min-height: 1.5em; margin: 8px 0 0; font-size: .9rem; }
+.msg:empty { min-height: 0; }
 .msg.ok { color: var(--ok); }
 .msg.err { color: var(--err); }
 
-.status-line { display: flex; align-items: center; gap: 8px; }
+#status { border-left: 4px solid var(--brand); }
+.status-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 0; }
 .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--muted); flex: none; }
 .dot.ok { background: var(--ok); }
 .dot.warn { background: var(--warn); }
 .dot.err { background: var(--err); }
 
-fieldset { border: 0; padding: 0; margin: 0 0 16px; }
-legend { font-weight: 600; margin-bottom: 8px; }
+fieldset { border: 0; padding: 0; margin: 0 0 var(--gap); min-width: 0; }
+legend { font-weight: 600; margin-bottom: 8px; padding: 0; }
 .segmented { display: flex; flex-wrap: wrap; gap: 8px; }
 .segmented legend { width: 100%; }
 .segmented label {
   display: flex; align-items: center; gap: 8px;
   padding: 10px 14px; min-height: 44px;
-  border: 1px solid var(--border); border-radius: 8px; cursor: pointer;
+  border: 1px solid var(--border); border-radius: 10px; cursor: pointer;
 }
-.segmented label:has(:checked) { border-color: var(--accent); background: var(--subtle); }
+.segmented label:has(:checked) { border-color: var(--accent); background: var(--accent-soft); }
+
+/* Persona cards: native radios keep arrow-key and screen-reader semantics. */
+.persona-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 12px;
+}
+.persona-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--card);
+}
+.persona-card:has(:checked) { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent); }
+.persona-card:has(:focus-visible) { outline: 3px solid var(--accent); outline-offset: 2px; }
+.persona-card label {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  grid-template-areas: "icon radio" "name name" "desc desc";
+  gap: 4px;
+  padding: 14px 14px 4px;
+  cursor: pointer;
+  flex: 1;
+}
+.persona-card input { grid-area: radio; justify-self: end; margin: 0; width: 18px; height: 18px; }
+.persona-card input:focus-visible { outline: none; }
+.p-icon { grid-area: icon; font-size: 1.5rem; line-height: 1; }
+.p-name { grid-area: name; font-weight: 600; margin-top: 6px; }
+.p-desc { grid-area: desc; color: var(--muted); font-size: .85rem; line-height: 1.4; }
+.persona-card button.link { align-self: flex-start; margin: 0 14px 6px; min-height: 36px; }
+
+.editor { margin-top: var(--gap); padding-top: var(--gap); border-top: 1px solid var(--border); }
 
 .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
 .field { display: block; font-weight: 600; margin: 8px 0 4px; }
@@ -82,7 +170,7 @@ input[type="text"], input[type="password"], select, textarea {
   color: inherit;
   background: var(--subtle);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 10px;
 }
 textarea { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .85rem; resize: vertical; }
 
@@ -97,7 +185,7 @@ button {
   color: var(--text);
   background: var(--subtle);
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 10px;
   cursor: pointer;
 }
 button:hover { border-color: var(--accent); }
@@ -110,20 +198,21 @@ button.link { background: none; border: 0; color: var(--accent); text-decoration
 .actions, .choice { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 
 .check { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
-.check input { width: 20px; height: 20px; margin: 0; }
+.check input { width: 20px; height: 20px; margin: 0; flex: none; }
 
 progress { width: 100%; height: 12px; margin-top: 12px; }
 
 kbd {
   padding: 2px 8px;
   border: 1px solid var(--border);
+  border-bottom-width: 2px;
   border-radius: 6px;
   background: var(--subtle);
   font-family: ui-monospace, Menlo, monospace;
 }
 
 .history { list-style: none; padding: 0; margin: 12px 0; }
-.history li { border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin-bottom: 8px; }
+.history li { border: 1px solid var(--border); border-radius: 10px; padding: 12px; margin-bottom: 8px; }
 .history .meta { font-size: .8rem; color: var(--muted); margin-bottom: 6px; }
 .history details { margin-top: 4px; }
 .history summary { cursor: pointer; font-weight: 600; font-size: .9rem; }
@@ -152,5 +241,5 @@ dialog::backdrop { background: rgb(15 23 42 / .5); overflow: hidden; overscroll-
 
 @media (prefers-reduced-motion: no-preference) {
   html { scroll-behavior: smooth; }
-  button, .card { transition: border-color .15s ease; }
+  button, .card, .persona-card { transition: border-color .15s ease, background-color .15s ease; }
 }

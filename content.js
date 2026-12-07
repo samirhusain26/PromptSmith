@@ -23,7 +23,7 @@
                 brainstormer: { icon: '🗣️', label: 'Brainstormer', description: 'Divergent ideation, role-storming, and ranked evaluation.', instruction: broken },
                 developer: { icon: '💻', label: 'Developer', description: 'Structured code prompts with XML tags and examples.', instruction: broken },
                 thinker: { icon: '🧠', label: 'Thinker', description: 'Deep reasoning, Chain of Thought, and evidence standards.', instruction: broken },
-                custom: { icon: '⚙️', label: 'Custom', description: 'Your own system prompt from Settings.', instruction: '[CUSTOM_PROMPT_PLACEHOLDER]' },
+                custom: { icon: '⚙️', label: 'Custom', description: 'Write your own instructions.', instruction: '[CUSTOM_PROMPT_PLACEHOLDER]' },
             };
         }
     }
@@ -32,33 +32,42 @@
         MARKER_ATTR: 'data-lpp-injected',
         DEBOUNCE_DELAY: 300,
         FAB_OFFSET: 8, // px gap from the input box
+        DRAG_MAX_DISTANCE: 240, // px: a dragged spot further than this from the composer is ignored
         UNDO_MS: 6000,
     };
 
     // Selectors are scoped to each site's composer; never match arbitrary contenteditables.
+    // containerSelector: the composer's visible rounded box, which the button attaches to.
     const SITE_CONFIGS = {
         chatgpt: {
+            label: 'ChatGPT',
             hostname: ['chat.openai.com', 'chatgpt.com'],
             inputSelectors: [
-                'div#prompt-textarea[contenteditable="true"]', // ProseMirror composer
+                'div#prompt-textarea[contenteditable="true"]', // ProseMirror composer (signed in)
                 'textarea#prompt-textarea',
+                'form textarea#mobile-composer-prompt', // seen Dec 2026, signed out, all widths
                 'form[data-type="unified-composer"] textarea',
             ],
+            containerSelector: 'form',
         },
         claude: {
+            label: 'Claude',
             hostname: ['claude.ai'],
             inputSelectors: [
                 'div[contenteditable="true"][enterkeyhint="enter"]',
                 'fieldset div.ProseMirror[contenteditable="true"]',
                 'fieldset div[contenteditable="true"]',
             ],
+            containerSelector: 'fieldset, form',
         },
         gemini: {
+            label: 'Gemini',
             hostname: ['gemini.google.com'],
             inputSelectors: [
                 'rich-textarea div[contenteditable="true"]',
                 'rich-textarea .ql-editor',
             ],
+            containerSelector: '.text-input-field, fieldset.input-area-fieldset', // seen Dec 2026
         },
     };
 
@@ -71,13 +80,21 @@
     let customPersonaPrompts = {};
     let debounceTimer = null;
     let busy = false;
+    let activeRequestId = null; // the in-flight polish; a response for any other id is ignored
+    let hintSeen = true;        // storage.local hintSeen, loaded in init()
 
     let rootElement = null;   // .lpp-root: holds fab, menu, status
     let fabElement = null;    // .lpp-fab wrapper
     let mainButton = null;
     let moreButton = null;
+    let closeButton = null;
+    let hiddenOnTab = false;  // × clicked: hidden until reload or the keyboard shortcut
+    let siteDisabled = false; // "Hide on this site" (enabledSites[site] === false)
+    let lastFabRect = null;   // where the button last was, for toasts shown after it hides
     let menuElement = null;
     let statusElement = null;
+    let tipElement = null;    // persona-name tooltip (hover/focus), needed when the label collapses
+    let hintElement = null;   // first-use callout
 
     let lastInputElement = null;
     let fabResizeObserver = null;
@@ -210,8 +227,24 @@
         if (!mainButton) return;
         const p = persona();
         mainButton.querySelector('.lpp-fab-icon').textContent = p.icon;
-        mainButton.setAttribute('aria-label', `Polish prompt with ${p.label}`);
-        mainButton.title = `Polish with ${p.label} · Right-click or ▴ to change persona`;
+        mainButton.querySelector('.lpp-fab-label').textContent = busy ? 'Cancel' : p.label;
+        mainButton.setAttribute('aria-label', busy ? 'Cancel polishing' : `Polish prompt with ${p.label}`);
+        tipElement.textContent = busy ? 'Cancel (Esc)' : `Polish with ${p.label} · right-click or ▴ for personas`;
+        if (lastInputElement) positionFAB(lastInputElement); // width changes with the label
+    }
+
+    // ── First-use hint ──
+
+    function showHint() {
+        if (hintSeen || fabElement.hidden || hintElement.matches(':popover-open')) return;
+        hintElement.showPopover({ source: fabElement });
+    }
+
+    function dismissHint() {
+        if (hintElement?.matches(':popover-open')) hintElement.hidePopover();
+        if (hintSeen) return;
+        hintSeen = true;
+        chrome.storage.local.set({ hintSeen: true }).catch(() => {});
     }
 
     function createUI() {
@@ -222,11 +255,41 @@
 
         fabElement = document.createElement('div');
         fabElement.className = 'lpp-fab';
+        fabElement.hidden = true; // shown once attached to a visible composer
 
         mainButton = document.createElement('button');
         mainButton.type = 'button';
         mainButton.className = 'lpp-fab-main';
-        mainButton.innerHTML = '<span class="lpp-fab-icon" aria-hidden="true"></span>';
+        mainButton.innerHTML = '<span class="lpp-fab-icon" aria-hidden="true"></span><span class="lpp-fab-label" aria-hidden="true"></span>';
+
+        // Persona name on hover/focus; the visible label collapses to icon-only at narrow widths.
+        tipElement = document.createElement('div');
+        tipElement.className = 'lpp-tip';
+        tipElement.id = 'lpp-tip';
+        tipElement.setAttribute('popover', 'hint');
+        tipElement.setAttribute('role', 'tooltip');
+        // The first-use hint already says it all; don't stack the tooltip on it.
+        tipElement.addEventListener('beforetoggle', (e) => {
+            if (e.newState === 'open' && hintElement.matches(':popover-open')) e.preventDefault();
+        });
+        if ('interestForElement' in HTMLButtonElement.prototype) {
+            mainButton.setAttribute('interestfor', 'lpp-tip');
+            mainButton.setAttribute('aria-describedby', 'lpp-tip');
+        } else {
+            // shortcut: no interestfor (Chrome < 149) falls back to a title tooltip, not shown on focus.
+            new MutationObserver(() => { mainButton.title = tipElement.textContent; }).observe(tipElement, { childList: true });
+        }
+
+        hintElement = document.createElement('div');
+        hintElement.className = 'lpp-hint';
+        hintElement.setAttribute('popover', 'manual');
+        hintElement.setAttribute('role', 'note');
+        hintElement.innerHTML = '<span>Click to polish · ▴ personas · × hide · Alt+Shift+P</span><button type="button" class="lpp-hint-close" aria-label="Dismiss tip"><span aria-hidden="true">×</span></button>';
+        hintElement.addEventListener('mousedown', e => e.preventDefault());
+        hintElement.addEventListener('click', (e) => {
+            e.stopPropagation();
+            dismissHint();
+        });
 
         moreButton = document.createElement('button');
         moreButton.type = 'button';
@@ -238,14 +301,30 @@
         moreButton.setAttribute('aria-controls', 'lpp-menu');
         moreButton.innerHTML = CHEVRON_SVG;
 
+        closeButton = document.createElement('button');
+        closeButton.type = 'button';
+        closeButton.className = 'lpp-fab-close';
+        closeButton.setAttribute('aria-label', 'Hide PromptSmith on this tab');
+        closeButton.title = 'Hide until reload (Alt+Shift+P brings it back)';
+        closeButton.innerHTML = '<span aria-hidden="true">×</span>';
+        closeButton.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            hiddenOnTab = true;
+            hideStatus();
+            refreshVisibility();
+            returnFocus();
+        });
+
         // Keep focus and the text selection in the chat input when clicked with a mouse.
-        for (const b of [mainButton, moreButton]) b.addEventListener('mousedown', e => e.preventDefault());
+        for (const b of [mainButton, moreButton, closeButton]) b.addEventListener('mousedown', e => e.preventDefault());
 
         mainButton.addEventListener('click', (e) => {
             e.preventDefault();
             e.stopPropagation();
             if (isDragging) return; // click right after a drag
-            polishCurrentInput();
+            if (busy) cancelPolish();
+            else polishCurrentInput();
         });
         mainButton.addEventListener('contextmenu', (e) => {
             e.preventDefault();
@@ -269,7 +348,11 @@
             }
         });
 
-        fabElement.append(mainButton, moreButton);
+        fabElement.append(mainButton, moreButton, closeButton);
+        // Escape hands focus back to the composer (the menu handles its own Escape first).
+        fabElement.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape') returnFocus();
+        });
 
         menuElement = document.createElement('div');
         menuElement.className = 'lpp-menu';
@@ -291,7 +374,7 @@
         statusElement.className = 'lpp-status';
         statusElement.setAttribute('role', 'status');
 
-        rootElement.append(fabElement, menuElement, statusElement);
+        rootElement.append(fabElement, menuElement, statusElement, tipElement, hintElement);
         document.body.appendChild(rootElement);
         applyTheme();
         updatePersonaUI();
@@ -346,6 +429,33 @@
             closeMenu();
         });
         menuElement.appendChild(reset);
+
+        const hideSite = document.createElement('button');
+        hideSite.type = 'button';
+        hideSite.tabIndex = -1;
+        hideSite.className = 'lpp-menu-item lpp-menu-reset';
+        hideSite.setAttribute('role', 'menuitem');
+        hideSite.textContent = 'Hide on this site';
+        hideSite.addEventListener('click', hideOnSite);
+        menuElement.appendChild(hideSite);
+    }
+
+    async function hideOnSite() {
+        if (menuElement.matches(':popover-open')) menuElement.hidePopover();
+        siteDisabled = true;
+        refreshVisibility();
+        returnFocus();
+        showStatus(`Hidden on ${SITE_CONFIGS[currentSite].label}. Turn back on in Settings`, 'success', { label: 'Open settings', onClick: () => openSettings('#sites') });
+        try {
+            const { enabledSites = { chatgpt: true, claude: true, gemini: true } } = await chrome.storage.sync.get('enabledSites');
+            await chrome.storage.sync.set({ enabledSites: { ...enabledSites, [currentSite]: false } });
+        } catch (e) { /* extension reloaded; hidden for this page only */ }
+    }
+
+    function returnFocus() {
+        const input = lastInputElement?.isConnected ? lastInputElement : null;
+        if (input) input.focus({ preventScroll: true });
+        else document.activeElement?.blur();
     }
 
     function toggleMenu(source) {
@@ -425,40 +535,74 @@
     // ── Positioning ──
 
     function findInputContainer(input) {
-        if (currentSite === 'chatgpt') return input.closest('form') || input.parentElement;
-        if (currentSite === 'claude') return input.closest('fieldset') || input.closest('form') || input.parentElement;
-        if (currentSite === 'gemini') {
-            return input.closest('.input-area-container') || input.closest('rich-textarea')?.parentElement || input.parentElement;
+        return input.closest(SITE_CONFIGS[currentSite].containerSelector) || input.parentElement;
+    }
+
+    /** The composer is on screen and not covered by a modal, sidebar or overlay. */
+    function isComposerUsable(input, container) {
+        if (!input?.isConnected || !isElementVisible(input)) return false;
+        const r = input.getBoundingClientRect();
+        const x = Math.min(Math.max(r.left + Math.min(r.width / 2, 40), 0), window.innerWidth - 1);
+        const y = Math.min(Math.max(r.top + r.height / 2, 0), window.innerHeight - 1);
+        if (r.bottom <= 0 || r.top >= window.innerHeight || r.right <= 0 || r.left >= window.innerWidth) return false;
+        const top = document.elementFromPoint(x, y);
+        return !top || container.contains(top) || rootElement.contains(top);
+    }
+
+    function shouldShow() {
+        return !hiddenOnTab && !siteDisabled;
+    }
+
+    function refreshVisibility() {
+        positionFAB(lastInputElement);
+    }
+
+    function setFabHidden(hidden) {
+        if (fabElement.hidden === hidden) return;
+        fabElement.hidden = hidden;
+        if (hidden) {
+            if (menuElement.matches(':popover-open')) menuElement.hidePopover();
+            if (hintElement.matches(':popover-open')) hintElement.hidePopover();
+        } else {
+            showHint();
         }
-        return input.parentElement;
     }
 
     function positionFAB(input) {
         if (!fabElement) return;
+        const container = input && findInputContainer(input);
+        if (!shouldShow() || !container || !isComposerUsable(input, container)) {
+            setFabHidden(true);
+            return;
+        }
+        setFabHidden(false);
         const width = fabElement.offsetWidth;
         const height = fabElement.offsetHeight;
-        let left;
-        let top;
+        const rect = container.getBoundingClientRect();
+        // Attach to the composer's right edge: below a centered composer, above one docked at the
+        // bottom (the strip under it holds the site's disclaimer text).
+        let left = rect.right - width - 12;
+        const fitsBelow = window.innerHeight - rect.bottom >= Math.max(height + CONFIG.FAB_OFFSET + 10, window.innerHeight * 0.25);
+        let top = fitsBelow ? rect.bottom + CONFIG.FAB_OFFSET : rect.top - height - CONFIG.FAB_OFFSET;
 
         if (fabDragOffset) {
-            ({ left, top } = fabDragOffset);
-        } else if (input) {
-            const rect = (findInputContainer(input) || input).getBoundingClientRect();
-            left = rect.right - width - 16;
-            const fitsBelow = window.innerHeight - rect.bottom >= height + CONFIG.FAB_OFFSET + 10;
-            top = fitsBelow ? rect.bottom + CONFIG.FAB_OFFSET : rect.top - height - CONFIG.FAB_OFFSET;
-        } else {
-            return;
+            // A dragged spot wins while it stays near the composer (layouts move it between views).
+            const dx = Math.max(rect.left - (fabDragOffset.left + width), 0, fabDragOffset.left - rect.right);
+            const dy = Math.max(rect.top - (fabDragOffset.top + height), 0, fabDragOffset.top - rect.bottom);
+            if (isDragging || Math.hypot(dx, dy) <= CONFIG.DRAG_MAX_DISTANCE) ({ left, top } = fabDragOffset);
         }
 
         left = Math.max(10, Math.min(window.innerWidth - width - 10, left));
         top = Math.max(10, Math.min(window.innerHeight - height - 10, top));
         fabElement.style.left = `${left}px`;
         fabElement.style.top = `${top}px`;
+        // Tooltip and hint open on the side away from the composer so they never cover it.
+        fabElement.dataset.lppSide = top >= rect.top + rect.height / 2 ? 'below' : 'above';
+        lastFabRect = { left, top, width, height };
         if (statusElement.classList.contains('lpp-visible')) placeStatus();
     }
 
-    /** Track the input box with ResizeObserver + one scroll/resize listener pair. */
+    /** Track the input box with ResizeObserver + one scroll/resize listener pair (one update per frame). */
     function attachTracker(input) {
         lastInputElement = input;
         if (fabResizeObserver) fabResizeObserver.disconnect();
@@ -466,9 +610,13 @@
             window.removeEventListener('resize', trackerHandler);
             window.removeEventListener('scroll', trackerHandler, true);
         }
-        trackerHandler = () => positionFAB(input);
+        let frame = 0;
+        trackerHandler = () => {
+            if (!frame) frame = requestAnimationFrame(() => { frame = 0; positionFAB(input); });
+        };
         fabResizeObserver = new ResizeObserver(trackerHandler);
         fabResizeObserver.observe(input);
+        fabResizeObserver.observe(findInputContainer(input));
         window.addEventListener('resize', trackerHandler);
         window.addEventListener('scroll', trackerHandler, true); // capture for nested scrollers
         positionFAB(input);
@@ -479,7 +627,13 @@
     let statusTimer = null;
 
     function placeStatus() {
-        const r = fabElement.getBoundingClientRect();
+        const r = lastFabRect;
+        if (!r) {
+            // Never attached (e.g. shortcut with no composer): bottom-right corner.
+            statusElement.style.top = `${window.innerHeight - 40}px`;
+            statusElement.style.right = '16px';
+            return;
+        }
         statusElement.style.top = `${r.top + r.height / 2}px`;
         statusElement.style.right = `${window.innerWidth - r.left + 8}px`;
     }
@@ -546,15 +700,15 @@
     // POLISH
     // ============================================================
 
-    function openSettings() {
+    function openSettings(section = '#provider') {
         try {
-            chrome.runtime.sendMessage({ type: 'OPEN_OPTIONS', section: '#provider' }, () => void chrome.runtime.lastError);
+            chrome.runtime.sendMessage({ type: 'OPEN_OPTIONS', section }, () => void chrome.runtime.lastError);
         } catch (e) {
             showStatus('Extension updated · reload this page', 'error');
         }
     }
 
-    const SETTINGS_ACTION = { label: 'Open settings', onClick: openSettings };
+    const SETTINGS_ACTION = { label: 'Open settings', onClick: () => openSettings() };
 
     /** Map the contract errorCode to an actionable message. */
     function describeError(res) {
@@ -578,10 +732,10 @@
         }
     }
 
-    function sendPolish(text, systemPrompt) {
+    function sendPolish(text, systemPrompt, requestId) {
         return new Promise((resolve) => {
             try {
-                chrome.runtime.sendMessage({ type: 'POLISH_TEXT', text, systemPrompt }, (response) => {
+                chrome.runtime.sendMessage({ type: 'POLISH_TEXT', text, systemPrompt, requestId }, (response) => {
                     if (chrome.runtime.lastError) resolve({ success: false, error: 'PromptSmith unavailable · reload this page' });
                     else resolve(response);
                 });
@@ -621,17 +775,21 @@
             systemPrompt = custom;
         }
 
-        busy = true;
-        fabElement.classList.add('lpp-loading');
-        mainButton.setAttribute('aria-busy', 'true');
-        showStatus(selection ? 'Polishing selection…' : 'Polishing…', 'info');
+        dismissHint();
+        const requestId = crypto.randomUUID();
+        activeRequestId = requestId;
+        setBusy(true);
+        showStatus(selection ? 'Polishing selection…' : 'Polishing… · Esc to cancel', 'info');
 
-        const response = await sendPolish(sourceText, systemPrompt);
+        const response = await sendPolish(sourceText, systemPrompt, requestId);
+        if (activeRequestId !== requestId) return; // cancelled: already back to idle, input untouched
+        activeRequestId = null;
+        setBusy(false);
 
-        busy = false;
-        fabElement.classList.remove('lpp-loading');
-        mainButton.removeAttribute('aria-busy');
-
+        if (response?.errorCode === 'CANCELLED') {
+            hideStatus();
+            return;
+        }
         if (!response || !response.success) {
             console.warn('[PromptSmith] Polish failed:', response?.errorCode || 'UNKNOWN');
             const [message, action] = describeError(response);
@@ -660,6 +818,24 @@
         });
     }
 
+    function setBusy(on) {
+        busy = on;
+        fabElement.classList.toggle('lpp-loading', on);
+        mainButton.toggleAttribute('aria-busy', on);
+        updatePersonaUI();
+    }
+
+    /** Abort the in-flight polish: idle at once; the late CANCELLED (or result) is ignored. */
+    function cancelPolish() {
+        if (!activeRequestId) return;
+        try {
+            chrome.runtime.sendMessage({ type: 'CANCEL_POLISH', requestId: activeRequestId }, () => void chrome.runtime.lastError);
+        } catch (e) { /* extension reloaded; nothing left to cancel */ }
+        activeRequestId = null;
+        setBusy(false);
+        hideStatus();
+    }
+
     // ============================================================
     // INITIALIZATION
     // ============================================================
@@ -670,7 +846,7 @@
 
         const input = findInputElement();
         if (input && input !== lastInputElement) attachTracker(input);
-        else positionFAB(lastInputElement);
+        else positionFAB(input || lastInputElement);
     }
 
     async function init() {
@@ -686,8 +862,16 @@
         customPersonaPrompts = storage.customPersonaPrompts || {};
         if (PERSONAS[storage.activePersona]) currentPersona = storage.activePersona;
 
-        const { fabPositions = {} } = await chrome.storage.local.get('fabPositions');
-        fabDragOffset = fabPositions[currentSite] || null;
+        const local = await chrome.storage.local.get(['fabPositions', 'hintSeen']);
+        fabDragOffset = local.fabPositions?.[currentSite] || null;
+        hintSeen = !!local.hintSeen;
+
+        // Escape cancels a running polish, or dismisses the first-use hint.
+        document.addEventListener('keydown', (e) => {
+            if (e.key !== 'Escape') return;
+            if (busy) cancelPolish();
+            else if (hintElement?.matches(':popover-open')) dismissHint();
+        }, true);
 
         const observer = new MutationObserver(() => {
             clearTimeout(debounceTimer);
@@ -706,13 +890,19 @@
 
         chrome.runtime.onMessage.addListener((message) => {
             if (message?.type === 'POLISH_SHORTCUT') {
-                if (!rootElement) ensureFAB();
+                if (siteDisabled) return;
+                hiddenOnTab = false; // the shortcut brings a closed button back
+                ensureFAB();
                 polishCurrentInput();
             }
         });
 
         chrome.storage.onChanged.addListener((changes, namespace) => {
             if (namespace !== 'sync') return;
+            if (changes.enabledSites) {
+                siteDisabled = changes.enabledSites.newValue?.[currentSite] === false;
+                if (rootElement) refreshVisibility();
+            }
             if (changes.customPersonaPrompts) customPersonaPrompts = changes.customPersonaPrompts.newValue || {};
             const next = changes.activePersona?.newValue;
             if (next && PERSONAS[next]) {

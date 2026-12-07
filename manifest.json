@@ -1,7 +1,7 @@
 {
     "manifest_version": 3,
     "name": "PromptSmith",
-    "version": "2.1",
+    "version": "2.2",
     "minimum_chrome_version": "138",
     "description": "Polish your prompts with AI. Use Gemini Nano locally or cloud APIs (Gemini, Groq). Works on ChatGPT, Claude, & Gemini.",
     "author": "PromptSmith",
@@ -44,7 +44,8 @@
     ],
     "options_page": "options.html",
     "action": {
-        "default_title": "PromptSmith Settings",
+        "default_title": "PromptSmith",
+        "default_popup": "popup.html",
         "default_icon": "icons/icon.png"
     },
     "commands": {

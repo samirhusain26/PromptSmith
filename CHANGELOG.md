@@ -1,5 +1,20 @@
 # Changelog
 
+## 2.2
+
+### Added
+- Toolbar pop-up: status, persona, Cloud/Local, on/off for the current site, shortcut, link to all settings.
+- On-page button: × to hide it on the tab (Alt+Shift+P brings it back), "Hide on this site" in the persona menu.
+- Cancel a running polish (click the busy button or press Escape).
+- Persona name shown on the button (icon only on narrow screens); one-time first-use hint.
+- Settings: persona cards with "Edit prompt", sticky section menu, brand accent colour.
+
+### Fixed
+- Button appeared in random places: it now waits for the composer, anchors to its edge and hides when it's covered or missing. Updated ChatGPT and Gemini composer selectors for their current layouts.
+- New installs default to Local only when the on-device model is ready.
+- Status no longer shows two error indicators or repeats the same message.
+- Editing a persona's prompt no longer switches the active persona.
+
 ## 2.1
 
 ### Added
