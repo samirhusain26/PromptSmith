@@ -4,6 +4,12 @@
 
 PromptSmith runs either **on-device** (Gemini Nano, built into Chrome) or **directly against a cloud API with your own key** (Gemini or Groq). There is no PromptSmith server and no analytics.
 
+![PromptSmith](assets/store/store-1-hero.png)
+
+| On the page | Toolbar pop-up | Settings |
+|---|---|---|
+| ![On the page](assets/store/store-2-on-page.png) | ![Toolbar pop-up](assets/store/store-3-popup.png) | ![Settings](assets/store/store-4-settings.png) |
+
 ## Features
 
 - **Polish button** on ChatGPT, Claude and Gemini, with a chevron menu to switch persona. It sits at the edge of the prompt box and hides when the box is covered or gone. It is draggable near the prompt box (position is remembered per site; the menu has **Reset position**). Hover it and click **×** to hide it on this tab until reload (`Alt+Shift+P` brings it back), or choose **Hide on this site** in the menu (turn it back on in Settings → Sites).
