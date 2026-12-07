@@ -1,106 +1,63 @@
 /**
  * PromptSmith - Content Script (FAB Edition)
  *
- * Injects a draggable Floating Action Button into ChatGPT, Claude, and Gemini.
- * Uses ResizeObserver + MutationObserver for robust positioning.
+ * Injects a draggable floating polish button (plus persona menu chevron) into
+ * ChatGPT, Claude, and Gemini. Styles live in styles.css. Never logs prompt text.
  */
 
 (function () {
     'use strict';
 
-    // ============================================================
-    // CONSTANTS & CONFIG
-    // ============================================================
-
-    const ICONS = {
-        chevronDown: '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M6 9L12 15L18 9" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
-    };
+    const CHEVRON_SVG = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 15L12 9L18 15" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
     let PERSONAS = null;
 
     async function loadPersonas() {
         try {
-            const promptsUrl = chrome.runtime.getURL('prompts.js');
-            const module = await import(promptsUrl);
-            PERSONAS = module.PERSONAS;
-            console.log('[PromptSmith] PERSONAS loaded successfully from prompts.js');
-            return true;
+            PERSONAS = (await import(chrome.runtime.getURL('prompts.js'))).PERSONAS;
         } catch (error) {
-            console.error('[PromptSmith] Failed to load PERSONAS from prompts.js:', error);
-            PERSONAS = getFallbackPersonas();
-            return false;
+            console.error('[PromptSmith] Failed to load personas; using fallback.');
+            const broken = 'Error: Could not load personas. Please reload the page.';
+            PERSONAS = {
+                editor: { icon: '✨', label: 'Editor', description: 'Clarity, structure, and professional tone using CO-STAR.', instruction: broken },
+                brainstormer: { icon: '🗣️', label: 'Brainstormer', description: 'Divergent ideation, role-storming, and ranked evaluation.', instruction: broken },
+                developer: { icon: '💻', label: 'Developer', description: 'Structured code prompts with XML tags and examples.', instruction: broken },
+                thinker: { icon: '🧠', label: 'Thinker', description: 'Deep reasoning, Chain of Thought, and evidence standards.', instruction: broken },
+                custom: { icon: '⚙️', label: 'Custom', description: 'Your own system prompt from Settings.', instruction: '[CUSTOM_PROMPT_PLACEHOLDER]' },
+            };
         }
-    }
-
-    function getFallbackPersonas() {
-        console.warn('[PromptSmith] dynamic import of prompts.js failed. Fallback active.');
-        return {
-            editor: {
-                icon: '✨',
-                label: 'Editor',
-                description: 'Clarity, structure, and professional tone using CO-STAR.',
-                instruction: 'Error: Could not load personas. Please reload the page.'
-            },
-            brainstormer: {
-                icon: '🗣️',
-                label: 'Brainstormer',
-                description: 'Divergent ideation, role-storming, and ranked evaluation.',
-                instruction: 'Error: Could not load personas. Please reload the page.'
-            },
-            developer: {
-                icon: '💻',
-                label: 'Developer',
-                description: 'Structured code prompts with XML tags and examples.',
-                instruction: 'Error: Could not load personas. Please reload the page.'
-            },
-            thinker: {
-                icon: '🧠',
-                label: 'Thinker',
-                description: 'Deep reasoning, Chain of Thought, and evidence standards.',
-                instruction: 'Error: Could not load personas. Please reload the page.'
-            },
-            custom: {
-                icon: '⚙️',
-                label: 'Custom',
-                description: 'Your own system prompt from Settings.',
-                instruction: '[CUSTOM_PROMPT_PLACEHOLDER]'
-            }
-        };
     }
 
     const CONFIG = {
         MARKER_ATTR: 'data-lpp-injected',
         DEBOUNCE_DELAY: 300,
-        MAX_RETRIES: 50,
-        RETRY_INTERVAL: 500,
-        FAB_SIZE: 32,
-        FAB_OFFSET: 8, // px gap below the input box
+        FAB_OFFSET: 8, // px gap from the input box
+        UNDO_MS: 6000,
     };
 
+    // Selectors are scoped to each site's composer; never match arbitrary contenteditables.
     const SITE_CONFIGS = {
         chatgpt: {
             hostname: ['chat.openai.com', 'chatgpt.com'],
             inputSelectors: [
-                '#prompt-textarea',
-                'textarea[data-id="root"]',
-                'div[contenteditable="true"][id="prompt-textarea"]',
-                'form textarea',
+                'div#prompt-textarea[contenteditable="true"]', // ProseMirror composer
+                'textarea#prompt-textarea',
+                'form[data-type="unified-composer"] textarea',
             ],
         },
         claude: {
             hostname: ['claude.ai'],
             inputSelectors: [
                 'div[contenteditable="true"][enterkeyhint="enter"]',
-                'div[contenteditable="true"]',
-                'fieldset div[contenteditable]',
+                'fieldset div.ProseMirror[contenteditable="true"]',
+                'fieldset div[contenteditable="true"]',
             ],
         },
         gemini: {
             hostname: ['gemini.google.com'],
             inputSelectors: [
                 'rich-textarea div[contenteditable="true"]',
-                '.ql-editor',
-                'div[contenteditable="true"]',
+                'rich-textarea .ql-editor',
             ],
         },
     };
@@ -110,785 +67,597 @@
     // ============================================================
 
     let currentSite = null;
-    let debounceTimer = null;
     let currentPersona = 'editor';
     let customPersonaPrompts = {};
-    let activeDropdownCleanup = null;
-    let activeDropdownTrigger = null;
+    let debounceTimer = null;
+    let busy = false;
 
-    // FAB state
-    let fabElement = null;
+    let rootElement = null;   // .lpp-root: holds fab, menu, status
+    let fabElement = null;    // .lpp-fab wrapper
+    let mainButton = null;
+    let moreButton = null;
+    let menuElement = null;
+    let statusElement = null;
+
+    let lastInputElement = null;
     let fabResizeObserver = null;
-    let fabDragOffset = null; // { x, y } when user has manually dragged
+    let trackerHandler = null;
+    let fabDragOffset = null; // { left, top } once the user dragged; persisted per site
     let isDragging = false;
-    let dragStartPos = null;
+
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const darkScheme = window.matchMedia('(prefers-color-scheme: dark)');
 
     // ============================================================
-    // STYLES
-    // ============================================================
-
-    // Site-specific theme tokens
-    const SITE_THEMES = {
-        chatgpt: {
-            fabBg: '#10a37f',
-            fabBgHover: '#0ec48e',
-            fabBorder: 'rgba(255,255,255,0.15)',
-            fabShadow: 'rgba(16,163,127,0.35)',
-            dropdownBg: 'rgba(32,33,35,0.97)',
-            dropdownBorder: '#444',
-            textColor: '#ececec',
-            textMuted: '#999',
-            accentColor: '#10a37f',
-            accentSubtle: 'rgba(16,163,127,0.15)',
-            fabTextColor: '#fff',
-        },
-        claude: {
-            fabBg: '#d97757',
-            fabBgHover: '#e08a6c',
-            fabBorder: 'rgba(255,255,255,0.15)',
-            fabShadow: 'rgba(217,119,87,0.35)',
-            dropdownBg: 'rgba(43,42,39,0.97)',
-            dropdownBorder: '#4a4843',
-            textColor: '#e8e6e3',
-            textMuted: '#9b9890',
-            accentColor: '#d97757',
-            accentSubtle: 'rgba(217,119,87,0.15)',
-            fabTextColor: '#fff',
-        },
-        gemini: {
-            fabBg: '#669df6',
-            fabBgHover: '#7baaf7',
-            fabBorder: 'rgba(255,255,255,0.15)',
-            fabShadow: 'rgba(102,157,246,0.35)',
-            dropdownBg: 'rgba(30,31,32,0.97)',
-            dropdownBorder: '#3c3f41',
-            textColor: '#e3e3e3',
-            textMuted: '#8e918f',
-            accentColor: '#669df6',
-            accentSubtle: 'rgba(102,157,246,0.15)',
-            fabTextColor: '#fff',
-        },
-    };
-
-    function injectStyles() {
-        if (document.getElementById('lpp-styles')) return;
-
-        const t = SITE_THEMES[currentSite] || SITE_THEMES.chatgpt;
-
-        const style = document.createElement('style');
-        style.id = 'lpp-styles';
-        style.textContent = `
-            /* ── FAB ── */
-            .lpp-fab {
-                position: fixed;
-                z-index: 2147483646;
-                width: ${CONFIG.FAB_SIZE}px;
-                height: ${CONFIG.FAB_SIZE}px;
-                border-radius: 50%;
-                background: ${t.fabBg};
-                border: 1px solid ${t.fabBorder};
-                box-shadow: 0 2px 8px ${t.fabShadow};
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                cursor: grab;
-                user-select: none;
-                color: ${t.fabTextColor};
-                font-size: 14px;
-                line-height: 1;
-                opacity: 0.75;
-                transition: opacity 0.2s ease, box-shadow 0.15s ease, transform 0.15s ease, background 0.15s ease;
-            }
-            .lpp-fab:hover {
-                opacity: 1;
-                background: ${t.fabBgHover};
-                box-shadow: 0 4px 14px ${t.fabShadow};
-                transform: scale(1.1);
-            }
-            .lpp-fab.lpp-dragging {
-                cursor: grabbing;
-                opacity: 1;
-                box-shadow: 0 6px 20px ${t.fabShadow};
-                transform: scale(1.15);
-                transition: none;
-            }
-            .lpp-fab.lpp-loading {
-                opacity: 0.9;
-                pointer-events: none;
-            }
-            .lpp-fab.lpp-loading::after {
-                content: '';
-                position: absolute;
-                inset: -3px;
-                border-radius: 50%;
-                border: 2px solid transparent;
-                border-top-color: ${t.accentColor};
-                animation: lpp-spin 0.6s linear infinite;
-            }
-
-            @keyframes lpp-spin {
-                to { transform: rotate(360deg); }
-            }
-
-            /* ── Sparkle burst ── */
-            @keyframes lpp-sparkle-burst {
-                0% { transform: scale(0.8); opacity: 1; }
-                50% { transform: scale(1.35); }
-                100% { transform: scale(1); opacity: 1; }
-            }
-            .lpp-fab.lpp-sparkle {
-                animation: lpp-sparkle-burst 0.45s ease-out;
-                opacity: 1;
-            }
-
-            /* ── Sparkle particles ── */
-            .lpp-sparkle-particle {
-                position: fixed;
-                z-index: 2147483647;
-                pointer-events: none;
-                font-size: 10px;
-                animation: lpp-particle-fly 0.55s ease-out forwards;
-            }
-            @keyframes lpp-particle-fly {
-                0% { opacity: 1; transform: translate(0, 0) scale(1); }
-                100% { opacity: 0; transform: translate(var(--dx), var(--dy)) scale(0.2); }
-            }
-
-            /* ── Dropdown ── */
-            .lpp-dropdown-portal {
-                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif !important;
-                font-size: 13px;
-                font-weight: 400;
-                background: ${t.dropdownBg};
-                backdrop-filter: blur(12px);
-                -webkit-backdrop-filter: blur(12px);
-                border: 1px solid ${t.dropdownBorder};
-                border-radius: 10px;
-                box-shadow: 0 12px 32px -8px rgba(0,0,0,0.45);
-                z-index: 2147483647;
-                overflow: hidden;
-                display: flex;
-                flex-direction: column;
-                min-width: 180px;
-                max-width: 240px;
-                padding: 4px;
-                position: fixed;
-            }
-            .lpp-dropdown-item {
-                display: flex;
-                align-items: center;
-                padding: 9px 12px;
-                cursor: pointer;
-                border-radius: 7px;
-                color: ${t.textColor};
-                transition: all 0.12s ease;
-                gap: 8px;
-            }
-            .lpp-dropdown-item:hover {
-                background: ${t.accentSubtle};
-                color: ${t.accentColor};
-            }
-            .lpp-dropdown-item.selected {
-                background: ${t.accentSubtle};
-                color: ${t.accentColor};
-            }
-            .lpp-item-icon {
-                font-size: 1em;
-                flex-shrink: 0;
-                width: 16px;
-                text-align: center;
-                color: ${t.textMuted};
-            }
-            .lpp-dropdown-item:hover .lpp-item-icon,
-            .lpp-dropdown-item.selected .lpp-item-icon {
-                color: ${t.accentColor};
-            }
-            .lpp-item-label {
-                font-weight: 400;
-                font-size: 12px;
-                color: inherit;
-            }
-
-            /* ── Tooltip ── */
-            .lpp-tooltip {
-                position: fixed;
-                background: ${t.fabBg};
-                color: ${t.textColor};
-                padding: 6px 10px;
-                border-radius: 6px;
-                border: 1px solid ${t.fabBorder};
-                z-index: 2147483647;
-                pointer-events: none;
-                max-width: 180px;
-                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-                font-size: 11px;
-                line-height: 1.4;
-                box-shadow: 0 8px 24px -8px rgba(0,0,0,0.3);
-                animation: lpp-tooltip-in 0.1s ease-out;
-            }
-            @keyframes lpp-tooltip-in {
-                from { opacity: 0; transform: scale(0.95); }
-                to { opacity: 1; transform: scale(1); }
-            }
-
-            /* ── Status label (anchored to FAB) ── */
-            .lpp-status {
-                position: fixed;
-                z-index: 2147483647;
-                pointer-events: none;
-                font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-                font-size: 11px;
-                font-weight: 500;
-                line-height: 1;
-                padding: 5px 10px;
-                border-radius: 6px;
-                white-space: nowrap;
-                color: ${t.textColor};
-                background: ${t.dropdownBg};
-                backdrop-filter: blur(10px);
-                -webkit-backdrop-filter: blur(10px);
-                border: 1px solid ${t.dropdownBorder};
-                opacity: 0;
-                transition: opacity 0.2s ease;
-            }
-            .lpp-status.lpp-visible { opacity: 1; }
-            .lpp-status.lpp-error { color: #f87171; }
-            .lpp-status.lpp-success { color: ${t.accentColor}; }
-        `;
-        document.head.appendChild(style);
-    }
-
-    // ============================================================
-    // UTILITY FUNCTIONS
+    // INPUT HELPERS
     // ============================================================
 
     function detectSite() {
         const hostname = window.location.hostname;
         for (const [siteName, config] of Object.entries(SITE_CONFIGS)) {
-            if (config.hostname.some(h => hostname.includes(h))) {
-                console.log(`[PromptSmith] Detected site: ${siteName}`);
-                return siteName;
-            }
+            if (config.hostname.some(h => hostname === h || hostname.endsWith('.' + h))) return siteName;
         }
         return null;
     }
 
     function findInputElement() {
         if (!currentSite) return null;
-        const config = SITE_CONFIGS[currentSite];
-        for (const selector of config.inputSelectors) {
-            try {
-                const element = document.querySelector(selector);
-                if (element && isElementVisible(element)) return element;
-            } catch (e) { /* continue */ }
+        for (const selector of SITE_CONFIGS[currentSite].inputSelectors) {
+            const element = document.querySelector(selector);
+            if (element && isElementVisible(element)) return element;
         }
         return null;
     }
 
     function isElementVisible(element) {
-        if (!element) return false;
         const style = window.getComputedStyle(element);
         const rect = element.getBoundingClientRect();
-        return (
-            style.display !== 'none' &&
-            style.visibility !== 'hidden' &&
-            style.opacity !== '0' &&
-            rect.width > 0 &&
-            rect.height > 0
-        );
+        return style.display !== 'none' && style.visibility !== 'hidden' && rect.width > 0 && rect.height > 0;
     }
 
-    function setInputText(inputElement, newText) {
-        if (!inputElement) return false;
-        try {
-            inputElement.focus();
-            if (inputElement.tagName === 'TEXTAREA') {
-                inputElement.select();
-                const success = document.execCommand('insertText', false, newText);
-                if (!success) {
-                    inputElement.value = newText;
-                    inputElement.dispatchEvent(new Event('input', { bubbles: true }));
-                    inputElement.dispatchEvent(new Event('change', { bubbles: true }));
-                }
+    function getInputText(input) {
+        if (input.tagName === 'TEXTAREA') return input.value;
+        return input.innerText || input.textContent || '';
+    }
+
+    /** The user's non-empty selection inside the input, with a function to re-select it. */
+    function getSelectionTarget(input) {
+        if (input.tagName === 'TEXTAREA') {
+            const start = input.selectionStart;
+            const end = input.selectionEnd;
+            if (end <= start) return null;
+            const text = input.value.slice(start, end);
+            return { text, select: () => (input.value.slice(start, end) === text ? (input.setSelectionRange(start, end), true) : false) };
+        }
+        const sel = window.getSelection();
+        if (!sel.rangeCount || sel.isCollapsed) return null;
+        const range = sel.getRangeAt(0).cloneRange();
+        if (!input.contains(range.commonAncestorContainer)) return null;
+        const text = range.toString();
+        return {
+            text,
+            // Editors may re-render nodes; refuse to write if the saved range no longer holds the same text.
+            select: () => {
+                if (range.toString() !== text) return false;
+                sel.removeAllRanges();
+                sel.addRange(range);
                 return true;
-            }
-            if (inputElement.getAttribute('contenteditable') === 'true') {
-                const selection = window.getSelection();
-                const range = document.createRange();
-                range.selectNodeContents(inputElement);
-                selection.removeAllRanges();
-                selection.addRange(range);
-                const success = document.execCommand('insertText', false, newText);
-                if (!success) {
-                    inputElement.textContent = newText;
-                    inputElement.dispatchEvent(new Event('input', { bubbles: true }));
-                }
-                return true;
-            }
-            return false;
-        } catch (error) {
-            console.error('[PromptSmith] Error setting text:', error);
-            return false;
-        }
+            },
+        };
     }
 
-    function getInputText(inputElement) {
-        if (!inputElement) return '';
-        if (inputElement.tagName === 'TEXTAREA') return inputElement.value;
-        if (inputElement.getAttribute('contenteditable') === 'true') {
-            return inputElement.innerText || inputElement.textContent || '';
-        }
-        return inputElement.value || '';
-    }
-
-    // ============================================================
-    // DROPDOWN PORTAL
-    // ============================================================
-
-    function closeActiveDropdown() {
-        if (activeDropdownCleanup) {
-            activeDropdownCleanup();
-            activeDropdownCleanup = null;
-        }
-        activeDropdownTrigger = null;
-        document.querySelectorAll('.lpp-dropdown-portal').forEach(el => el.remove());
-        document.querySelectorAll('.lpp-tooltip').forEach(el => el.remove());
-    }
-
-    function createDropdownPortal(items, onSelect, rect, triggerElement) {
-        closeActiveDropdown();
-        activeDropdownTrigger = triggerElement;
-
-        const portal = document.createElement('div');
-        portal.className = 'lpp-dropdown-menu lpp-dropdown-portal';
-
-        const viewportHeight = window.innerHeight;
-        const estimatedHeight = Object.keys(items).length * 45 + 20;
-        const spaceBelow = viewportHeight - rect.bottom;
-
-        if (spaceBelow < estimatedHeight) {
-            portal.style.bottom = `${viewportHeight - rect.top + 8}px`;
-            portal.style.top = 'auto';
+    function selectAll(input) {
+        if (input.tagName === 'TEXTAREA') {
+            input.select();
         } else {
-            portal.style.top = `${rect.bottom + 8}px`;
-            portal.style.bottom = 'auto';
+            const range = document.createRange();
+            range.selectNodeContents(input);
+            const sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(range);
         }
+        return true;
+    }
 
-        let left = rect.left;
-        if (left + 300 > window.innerWidth) {
-            left = rect.right - 300;
+    /** Replace the current selection (default: all input text) with newText, via undo-friendly insertText. */
+    function setInputText(input, newText, select = selectAll) {
+        try {
+            input.focus();
+            if (!select(input)) return false;
+            if (document.execCommand('insertText', false, newText)) return true;
+            if (input.tagName === 'TEXTAREA') {
+                input.setRangeText(newText, input.selectionStart, input.selectionEnd, 'end');
+            } else {
+                const range = window.getSelection().getRangeAt(0);
+                range.deleteContents();
+                range.insertNode(document.createTextNode(newText));
+            }
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            return true;
+        } catch (error) {
+            console.error('[PromptSmith] Could not update the input field.');
+            return false;
         }
-        portal.style.left = `${Math.max(10, left)}px`;
-
-        Object.entries(items).forEach(([key, persona]) => {
-            const item = document.createElement('div');
-            item.className = 'lpp-dropdown-item';
-            if (key === currentPersona) item.classList.add('selected');
-
-            item.innerHTML = `
-                <span class="lpp-item-icon">${persona.icon}</span>
-                <span class="lpp-item-label">${persona.label}</span>
-            `;
-
-            item.addEventListener('mouseenter', () => {
-                const tooltip = document.createElement('div');
-                tooltip.className = 'lpp-tooltip';
-                tooltip.textContent = persona.description;
-                document.body.appendChild(tooltip);
-
-                const itemRect = item.getBoundingClientRect();
-                let tooltipLeft = itemRect.right + 10;
-                const tooltipRect = tooltip.getBoundingClientRect();
-                if (tooltipLeft + tooltipRect.width > window.innerWidth) {
-                    tooltipLeft = itemRect.left - tooltipRect.width - 10;
-                }
-                tooltip.style.top = `${itemRect.top}px`;
-                tooltip.style.left = `${tooltipLeft}px`;
-            });
-
-            item.addEventListener('mouseleave', () => {
-                document.querySelectorAll('.lpp-tooltip').forEach(el => el.remove());
-            });
-
-            item.addEventListener('click', (e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                onSelect(key);
-                closeActiveDropdown();
-            });
-
-            portal.appendChild(item);
-        });
-
-        const closeHandler = (e) => {
-            if (activeDropdownTrigger && activeDropdownTrigger.contains(e.target)) return;
-            if (!portal.contains(e.target)) closeActiveDropdown();
-        };
-
-        setTimeout(() => document.addEventListener('click', closeHandler), 0);
-        document.body.appendChild(portal);
-
-        activeDropdownCleanup = () => {
-            portal.remove();
-            document.removeEventListener('click', closeHandler);
-        };
-
-        return portal;
     }
 
     // ============================================================
-    // FAB CREATION & POSITIONING
+    // THEME (follow the host page, else the OS)
     // ============================================================
 
-    function createFAB() {
-        const fab = document.createElement('div');
-        fab.className = 'lpp-fab';
-        fab.setAttribute(CONFIG.MARKER_ATTR, 'true');
-        fab.textContent = PERSONAS[currentPersona].icon;
-        fab.title = `Polish with ${PERSONAS[currentPersona].label} · Right-click to change persona`;
+    function hostTheme() {
+        const html = document.documentElement;
+        const body = document.body;
+        if (html.classList.contains('dark') || html.dataset.mode === 'dark' || body.classList.contains('dark-theme')) return 'dark';
+        if (html.classList.contains('light') || html.dataset.mode === 'light' || body.classList.contains('light-theme')) return 'light';
+        const scheme = getComputedStyle(html).colorScheme;
+        if (scheme === 'dark' || scheme === 'light') return scheme;
+        return darkScheme.matches ? 'dark' : 'light';
+    }
 
-        // ── Click: polish ──
-        fab.addEventListener('click', (e) => {
-            if (isDragging) return; // ignore click after drag
+    function applyTheme() {
+        if (rootElement) rootElement.dataset.lppTheme = hostTheme();
+    }
+
+    // ============================================================
+    // FAB, MENU, STATUS
+    // ============================================================
+
+    function persona() {
+        return PERSONAS[currentPersona] || PERSONAS.editor;
+    }
+
+    function updatePersonaUI() {
+        if (!mainButton) return;
+        const p = persona();
+        mainButton.querySelector('.lpp-fab-icon').textContent = p.icon;
+        mainButton.setAttribute('aria-label', `Polish prompt with ${p.label}`);
+        mainButton.title = `Polish with ${p.label} · Right-click or ▴ to change persona`;
+    }
+
+    function createUI() {
+        rootElement = document.createElement('div');
+        rootElement.className = 'lpp-root';
+        rootElement.setAttribute(CONFIG.MARKER_ATTR, 'true');
+        rootElement.dataset.lppSite = currentSite;
+
+        fabElement = document.createElement('div');
+        fabElement.className = 'lpp-fab';
+
+        mainButton = document.createElement('button');
+        mainButton.type = 'button';
+        mainButton.className = 'lpp-fab-main';
+        mainButton.innerHTML = '<span class="lpp-fab-icon" aria-hidden="true"></span>';
+
+        moreButton = document.createElement('button');
+        moreButton.type = 'button';
+        moreButton.className = 'lpp-fab-more';
+        moreButton.id = 'lpp-menu-trigger';
+        moreButton.setAttribute('aria-label', 'Choose persona');
+        moreButton.setAttribute('aria-haspopup', 'menu');
+        moreButton.setAttribute('aria-expanded', 'false');
+        moreButton.setAttribute('aria-controls', 'lpp-menu');
+        moreButton.innerHTML = CHEVRON_SVG;
+
+        // Keep focus and the text selection in the chat input when clicked with a mouse.
+        for (const b of [mainButton, moreButton]) b.addEventListener('mousedown', e => e.preventDefault());
+
+        mainButton.addEventListener('click', (e) => {
             e.preventDefault();
             e.stopPropagation();
+            if (isDragging) return; // click right after a drag
+            polishCurrentInput();
+        });
+        mainButton.addEventListener('contextmenu', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            // On macOS contextmenu fires before mouseup, and that mouseup would light-dismiss the menu.
+            if (e.buttons) window.addEventListener('pointerup', () => setTimeout(() => toggleMenu(mainButton)), { once: true, capture: true });
+            else toggleMenu(mainButton);
+        });
+        mainButton.addEventListener('pointerdown', onDragStart);
 
-            const inputElement = findInputElement();
-            if (!inputElement) {
-                showStatus('Input not found', 'error');
-                return;
+        moreButton.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            toggleMenu(moreButton);
+        });
+        moreButton.addEventListener('keydown', (e) => {
+            if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+                e.preventDefault();
+                if (!menuElement.matches(':popover-open')) toggleMenu(moreButton);
+                focusMenuItem(e.key === 'ArrowUp' ? -1 : 0);
             }
-            handlePolishClick(inputElement);
         });
 
-        // ── Right-click: persona dropdown ──
-        fab.addEventListener('contextmenu', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
+        fabElement.append(mainButton, moreButton);
 
-            if (activeDropdownTrigger === fab) {
-                closeActiveDropdown();
-                return;
+        menuElement = document.createElement('div');
+        menuElement.className = 'lpp-menu';
+        menuElement.id = 'lpp-menu';
+        menuElement.popover = 'auto';
+        menuElement.setAttribute('role', 'menu');
+        menuElement.setAttribute('aria-labelledby', 'lpp-menu-trigger');
+        menuElement.addEventListener('keydown', onMenuKeydown);
+        menuElement.addEventListener('toggle', (e) => {
+            moreButton.setAttribute('aria-expanded', String(e.newState === 'open'));
+            if (e.newState === 'open') {
+                const items = menuItems();
+                (items.find(i => i.getAttribute('aria-checked') === 'true') || items[0]).focus({ preventScroll: true });
             }
+        });
 
-            const rect = fab.getBoundingClientRect();
-            createDropdownPortal(PERSONAS, (key) => {
+        // Persistent live region so screen readers hear status updates.
+        statusElement = document.createElement('div');
+        statusElement.className = 'lpp-status';
+        statusElement.setAttribute('role', 'status');
+
+        rootElement.append(fabElement, menuElement, statusElement);
+        document.body.appendChild(rootElement);
+        applyTheme();
+        updatePersonaUI();
+    }
+
+    function menuItems() {
+        return [...menuElement.querySelectorAll('[role^="menuitem"]')];
+    }
+
+    function focusMenuItem(index) {
+        const items = menuItems();
+        items.at(index % items.length)?.focus();
+    }
+
+    function buildMenu() {
+        menuElement.replaceChildren();
+        for (const [key, p] of Object.entries(PERSONAS)) {
+            const item = document.createElement('button');
+            item.type = 'button';
+            item.tabIndex = -1;
+            item.className = 'lpp-menu-item';
+            item.setAttribute('role', 'menuitemradio');
+            item.setAttribute('aria-checked', String(key === currentPersona));
+            item.innerHTML = '<span class="lpp-item-icon" aria-hidden="true"></span><span class="lpp-item-text"><span class="lpp-item-label"></span><span class="lpp-item-desc"></span></span>';
+            item.querySelector('.lpp-item-icon').textContent = p.icon;
+            item.querySelector('.lpp-item-label').textContent = p.label;
+            item.querySelector('.lpp-item-desc').textContent = p.description || '';
+            item.addEventListener('click', () => {
                 currentPersona = key;
                 chrome.storage.sync.set({ activePersona: key }).catch(() => {});
-                fab.textContent = PERSONAS[key].icon;
-                fab.title = `Polish with ${PERSONAS[key].label} · Right-click to change persona`;
-            }, rect, fab);
+                updatePersonaUI();
+                closeMenu();
+            });
+            menuElement.appendChild(item);
+        }
+
+        const sep = document.createElement('div');
+        sep.className = 'lpp-menu-sep';
+        sep.setAttribute('role', 'separator');
+        menuElement.appendChild(sep);
+
+        const reset = document.createElement('button');
+        reset.type = 'button';
+        reset.tabIndex = -1;
+        reset.className = 'lpp-menu-item lpp-menu-reset';
+        reset.setAttribute('role', 'menuitem');
+        reset.textContent = 'Reset position';
+        reset.addEventListener('click', () => {
+            fabDragOffset = null;
+            savePosition();
+            if (lastInputElement) positionFAB(lastInputElement);
+            closeMenu();
         });
-
-        // ── Drag ──
-        fab.addEventListener('mousedown', onDragStart);
-        fab.addEventListener('touchstart', onDragStart, { passive: false });
-
-        document.body.appendChild(fab);
-        return fab;
+        menuElement.appendChild(reset);
     }
 
-    // ── Drag handlers ──
+    function toggleMenu(source) {
+        if (menuElement.matches(':popover-open')) {
+            closeMenu();
+            return;
+        }
+        buildMenu();
+        // `source` sets the implicit anchor (CSS anchor positioning) and light-dismiss group.
+        menuElement.showPopover({ source });
+    }
+
+    function closeMenu() {
+        if (menuElement.matches(':popover-open')) menuElement.hidePopover();
+        moreButton.focus({ preventScroll: true });
+    }
+
+    function onMenuKeydown(e) {
+        const items = menuItems();
+        const i = items.indexOf(document.activeElement);
+        if (e.key === 'ArrowDown') focusMenuItem(i + 1);
+        else if (e.key === 'ArrowUp') focusMenuItem(i - 1);
+        else if (e.key === 'Home') focusMenuItem(0);
+        else if (e.key === 'End') focusMenuItem(-1);
+        else if (e.key === 'Escape') closeMenu();
+        else if (e.key === 'Tab') { closeMenu(); return; } // let Tab move on from the trigger
+        else return; // Enter/Space activate the focused <button> natively
+        e.preventDefault();
+        e.stopPropagation();
+    }
+
+    // ── Drag (pointer events cover mouse + touch) ──
 
     function onDragStart(e) {
-        if (e.button && e.button !== 0) return; // only left mouse
-        const clientX = e.touches ? e.touches[0].clientX : e.clientX;
-        const clientY = e.touches ? e.touches[0].clientY : e.clientY;
-
-        dragStartPos = { x: clientX, y: clientY };
+        if (e.button !== 0) return;
+        const startX = e.clientX;
+        const startY = e.clientY;
+        const rect = fabElement.getBoundingClientRect();
+        const grabX = startX - rect.left;
+        const grabY = startY - rect.top;
         isDragging = false;
+        mainButton.setPointerCapture(e.pointerId);
 
         const onMove = (ev) => {
-            const cx = ev.touches ? ev.touches[0].clientX : ev.clientX;
-            const cy = ev.touches ? ev.touches[0].clientY : ev.clientY;
-            const dx = cx - dragStartPos.x;
-            const dy = cy - dragStartPos.y;
-
-            if (!isDragging && (Math.abs(dx) > 4 || Math.abs(dy) > 4)) {
+            if (!isDragging && Math.hypot(ev.clientX - startX, ev.clientY - startY) > 4) {
                 isDragging = true;
                 fabElement.classList.add('lpp-dragging');
             }
-
-            if (isDragging) {
-                ev.preventDefault();
-                const fabRect = fabElement.getBoundingClientRect();
-                let newLeft = fabRect.left + (cx - (ev.touches ? ev.touches[0].clientX : ev.clientX) || 0);
-
-                // Direct position from cursor
-                newLeft = cx - CONFIG.FAB_SIZE / 2;
-                let newTop = cy - CONFIG.FAB_SIZE / 2;
-
-                // Clamp to viewport
-                newLeft = Math.max(0, Math.min(window.innerWidth - CONFIG.FAB_SIZE, newLeft));
-                newTop = Math.max(0, Math.min(window.innerHeight - CONFIG.FAB_SIZE, newTop));
-
-                fabElement.style.left = `${newLeft}px`;
-                fabElement.style.top = `${newTop}px`;
-                fabElement.style.right = 'auto';
-                fabElement.style.bottom = 'auto';
-
-                // Store manual offset so we stop auto-positioning
-                fabDragOffset = { left: newLeft, top: newTop };
-            }
+            if (!isDragging) return;
+            fabDragOffset = { left: ev.clientX - grabX, top: ev.clientY - grabY };
+            positionFAB(lastInputElement);
         };
-
         const onEnd = () => {
-            document.removeEventListener('mousemove', onMove);
-            document.removeEventListener('mouseup', onEnd);
-            document.removeEventListener('touchmove', onMove);
-            document.removeEventListener('touchend', onEnd);
+            mainButton.removeEventListener('pointermove', onMove);
+            mainButton.removeEventListener('pointerup', onEnd);
+            mainButton.removeEventListener('pointercancel', onEnd);
             fabElement.classList.remove('lpp-dragging');
-
-            // Suppress the click event that fires after mouseup if we were dragging
             if (isDragging) {
-                setTimeout(() => { isDragging = false; }, 50);
+                savePosition();
+                setTimeout(() => { isDragging = false; }, 50); // swallow the click that follows
             }
         };
-
-        document.addEventListener('mousemove', onMove);
-        document.addEventListener('mouseup', onEnd);
-        document.addEventListener('touchmove', onMove, { passive: false });
-        document.addEventListener('touchend', onEnd);
+        mainButton.addEventListener('pointermove', onMove);
+        mainButton.addEventListener('pointerup', onEnd);
+        mainButton.addEventListener('pointercancel', onEnd);
     }
 
-    /**
-     * Position FAB relative to the input element's bounding box.
-     * Places it just outside the bottom-right corner of the input.
-     */
-    /**
-     * Find the outermost input container (the visible rounded box) for better anchor positioning.
-     */
-    function findInputContainer(inputElement) {
-        if (currentSite === 'chatgpt') {
-            return inputElement.closest('form') || inputElement.parentElement;
-        }
-        if (currentSite === 'claude') {
-            return inputElement.closest('fieldset') || inputElement.closest('form') || inputElement.parentElement;
-        }
+    async function savePosition() {
+        try {
+            const { fabPositions = {} } = await chrome.storage.local.get('fabPositions');
+            if (fabDragOffset) fabPositions[currentSite] = fabDragOffset;
+            else delete fabPositions[currentSite];
+            await chrome.storage.local.set({ fabPositions });
+        } catch (e) { /* extension reloaded; position just won't persist */ }
+    }
+
+    // ── Positioning ──
+
+    function findInputContainer(input) {
+        if (currentSite === 'chatgpt') return input.closest('form') || input.parentElement;
+        if (currentSite === 'claude') return input.closest('fieldset') || input.closest('form') || input.parentElement;
         if (currentSite === 'gemini') {
-            return inputElement.closest('.input-area-container') ||
-                   inputElement.closest('rich-textarea')?.parentElement ||
-                   inputElement.parentElement;
+            return input.closest('.input-area-container') || input.closest('rich-textarea')?.parentElement || input.parentElement;
         }
-        return inputElement.parentElement;
+        return input.parentElement;
     }
 
-    function positionFAB(inputElement) {
-        if (!fabElement || fabDragOffset) return; // don't reposition if user dragged it
-
-        // Use the outer container for positioning so we're outside the visible box
-        const container = findInputContainer(inputElement);
-        const rect = container ? container.getBoundingClientRect() : inputElement.getBoundingClientRect();
-        const offset = CONFIG.FAB_OFFSET;
-        const size = CONFIG.FAB_SIZE;
-
-        // Right-aligned, 16px inset from the container's right edge
-        let left = rect.right - size - 16;
-
-        // Determine if input is near the bottom (conversation mode)
-        const spaceBelow = window.innerHeight - rect.bottom;
+    function positionFAB(input) {
+        if (!fabElement) return;
+        const width = fabElement.offsetWidth;
+        const height = fabElement.offsetHeight;
+        let left;
         let top;
 
-        if (spaceBelow >= size + offset + 10) {
-            // Enough room below — place FAB under the input
-            top = rect.bottom + offset;
+        if (fabDragOffset) {
+            ({ left, top } = fabDragOffset);
+        } else if (input) {
+            const rect = (findInputContainer(input) || input).getBoundingClientRect();
+            left = rect.right - width - 16;
+            const fitsBelow = window.innerHeight - rect.bottom >= height + CONFIG.FAB_OFFSET + 10;
+            top = fitsBelow ? rect.bottom + CONFIG.FAB_OFFSET : rect.top - height - CONFIG.FAB_OFFSET;
         } else {
-            // Input is at the bottom of viewport — place FAB above the input, right side
-            top = rect.top - size - offset;
+            return;
         }
 
-        // Clamp to viewport
-        left = Math.max(10, Math.min(window.innerWidth - size - 10, left));
-        top = Math.max(10, Math.min(window.innerHeight - size - 10, top));
-
+        left = Math.max(10, Math.min(window.innerWidth - width - 10, left));
+        top = Math.max(10, Math.min(window.innerHeight - height - 10, top));
         fabElement.style.left = `${left}px`;
         fabElement.style.top = `${top}px`;
-        fabElement.style.right = 'auto';
-        fabElement.style.bottom = 'auto';
+        if (statusElement.classList.contains('lpp-visible')) placeStatus();
     }
 
-    /**
-     * Set up ResizeObserver + scroll/resize listeners to track the input box
-     */
-    function attachTracker(inputElement) {
-        // Clean up previous observer
-        if (fabResizeObserver) {
-            fabResizeObserver.disconnect();
+    /** Track the input box with ResizeObserver + one scroll/resize listener pair. */
+    function attachTracker(input) {
+        lastInputElement = input;
+        if (fabResizeObserver) fabResizeObserver.disconnect();
+        if (trackerHandler) {
+            window.removeEventListener('resize', trackerHandler);
+            window.removeEventListener('scroll', trackerHandler, true);
         }
-
-        fabResizeObserver = new ResizeObserver(() => {
-            positionFAB(inputElement);
-        });
-
-        fabResizeObserver.observe(inputElement);
-
-        // Also observe ancestor scroll containers
-        const scrollHandler = () => positionFAB(inputElement);
-        window.addEventListener('resize', scrollHandler);
-        window.addEventListener('scroll', scrollHandler, true); // capture for nested scrolls
+        trackerHandler = () => positionFAB(input);
+        fabResizeObserver = new ResizeObserver(trackerHandler);
+        fabResizeObserver.observe(input);
+        window.addEventListener('resize', trackerHandler);
+        window.addEventListener('scroll', trackerHandler, true); // capture for nested scrollers
+        positionFAB(input);
     }
 
-    // ============================================================
-    // SPARKLE EFFECT
-    // ============================================================
+    // ── Status toast ──
+
+    let statusTimer = null;
+
+    function placeStatus() {
+        const r = fabElement.getBoundingClientRect();
+        statusElement.style.top = `${r.top + r.height / 2}px`;
+        statusElement.style.right = `${window.innerWidth - r.left + 8}px`;
+    }
+
+    /** action: optional { label, onClick } rendered as a real button (toast is clickable). */
+    function showStatus(message, type = 'info', action = null) {
+        clearTimeout(statusTimer);
+        const text = document.createElement('span');
+        text.textContent = message;
+        statusElement.replaceChildren(text);
+        if (action) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'lpp-status-action';
+            btn.textContent = action.label;
+            btn.addEventListener('mousedown', e => e.preventDefault());
+            btn.addEventListener('click', (e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                hideStatus();
+                action.onClick();
+            });
+            statusElement.appendChild(btn);
+        }
+        statusElement.className = `lpp-status lpp-${type} lpp-visible`;
+        placeStatus();
+
+        const duration = type === 'info' ? 60000 : action ? (type === 'success' ? CONFIG.UNDO_MS : 10000) : 3000;
+        statusTimer = setTimeout(hideStatus, duration);
+    }
+
+    function hideStatus() {
+        clearTimeout(statusTimer);
+        statusElement.classList.remove('lpp-visible');
+    }
 
     function playSparkle() {
-        if (!fabElement) return;
-
-        fabElement.classList.remove('lpp-sparkle');
-        // Force reflow to restart animation
-        void fabElement.offsetWidth;
-        fabElement.classList.add('lpp-sparkle');
-
-        // Emit particles
-        const rect = fabElement.getBoundingClientRect();
+        if (reducedMotion.matches) return;
+        const rect = mainButton.getBoundingClientRect();
         const cx = rect.left + rect.width / 2;
         const cy = rect.top + rect.height / 2;
         const particles = ['✨', '⭐', '💫', '✦'];
-
+        mainButton.classList.remove('lpp-sparkle');
+        void mainButton.offsetWidth; // restart animation
+        mainButton.classList.add('lpp-sparkle');
         for (let i = 0; i < 6; i++) {
             const p = document.createElement('span');
             p.className = 'lpp-sparkle-particle';
+            p.setAttribute('aria-hidden', 'true');
             p.textContent = particles[i % particles.length];
-
             const angle = (Math.PI * 2 / 6) * i;
             const dist = 25 + Math.random() * 15;
             p.style.left = `${cx}px`;
             p.style.top = `${cy}px`;
             p.style.setProperty('--dx', `${Math.cos(angle) * dist}px`);
             p.style.setProperty('--dy', `${Math.sin(angle) * dist}px`);
-
-            document.body.appendChild(p);
+            rootElement.appendChild(p);
             setTimeout(() => p.remove(), 700);
         }
-
-        setTimeout(() => fabElement.classList.remove('lpp-sparkle'), 500);
+        setTimeout(() => mainButton.classList.remove('lpp-sparkle'), 500);
     }
 
     // ============================================================
-    // POLISH HANDLER
+    // POLISH
     // ============================================================
 
-    async function handlePolishClick(inputElement) {
-        const originalText = getInputText(inputElement);
+    function openSettings() {
+        try {
+            chrome.runtime.sendMessage({ type: 'OPEN_OPTIONS', section: '#provider' }, () => void chrome.runtime.lastError);
+        } catch (e) {
+            showStatus('Extension updated · reload this page', 'error');
+        }
+    }
 
-        if (!originalText || originalText.trim().length === 0) {
+    const SETTINGS_ACTION = { label: 'Open settings', onClick: openSettings };
+
+    /** Map the contract errorCode to an actionable message. */
+    function describeError(res) {
+        switch (res?.errorCode) {
+            case 'NO_KEY':
+            case 'INVALID_KEY':
+                return ['Add an API key', SETTINGS_ACTION];
+            case 'RATE_LIMIT':
+                return [res.retryAfter ? `Rate limited, retry in ${Math.ceil(res.retryAfter)}s` : 'Rate limited, retry shortly'];
+            case 'NANO_DOWNLOADABLE':
+            case 'NANO_DOWNLOADING':
+                return ['Local model not ready', SETTINGS_ACTION];
+            case 'NANO_UNAVAILABLE':
+                return ['Local model unavailable', SETTINGS_ACTION];
+            case 'NETWORK':
+                return ['Offline or provider unreachable'];
+            case 'EMPTY':
+                return ['Provider returned no text'];
+            default:
+                return [res?.error || 'Failed to polish'];
+        }
+    }
+
+    function sendPolish(text, systemPrompt) {
+        return new Promise((resolve) => {
+            try {
+                chrome.runtime.sendMessage({ type: 'POLISH_TEXT', text, systemPrompt }, (response) => {
+                    if (chrome.runtime.lastError) resolve({ success: false, error: 'PromptSmith unavailable · reload this page' });
+                    else resolve(response);
+                });
+            } catch (e) {
+                resolve({ success: false, error: 'Extension updated · reload this page' });
+            }
+        });
+    }
+
+    function polishCurrentInput() {
+        const input = findInputElement() || lastInputElement;
+        if (!input || !input.isConnected) {
+            showStatus('Input not found', 'error');
+            return;
+        }
+        handlePolish(input);
+    }
+
+    async function handlePolish(input) {
+        if (busy) return;
+        const fullOriginal = getInputText(input);
+        const selection = getSelectionTarget(input);
+        const sourceText = selection ? selection.text : fullOriginal;
+
+        if (!sourceText.trim()) {
             showStatus('No text to polish', 'error');
             return;
         }
 
+        let systemPrompt = customPersonaPrompts[currentPersona] || persona().instruction;
+        if (currentPersona === 'custom') {
+            const custom = customPersonaPrompts.custom;
+            if (!custom || !custom.trim() || custom === '[CUSTOM_PROMPT_PLACEHOLDER]' || custom.startsWith('[Enter your custom system prompt here]')) {
+                showStatus('Set a custom prompt', 'error', SETTINGS_ACTION);
+                return;
+            }
+            systemPrompt = custom;
+        }
+
+        busy = true;
         fabElement.classList.add('lpp-loading');
-        showStatus('Polishing...', 'info');
+        mainButton.setAttribute('aria-busy', 'true');
+        showStatus(selection ? 'Polishing selection…' : 'Polishing…', 'info');
 
-        try {
-            let systemPrompt = customPersonaPrompts[currentPersona] || PERSONAS[currentPersona].instruction;
+        const response = await sendPolish(sourceText, systemPrompt);
 
-            if (currentPersona === 'custom') {
-                const customPrompt = customPersonaPrompts['custom'];
-                if (!customPrompt ||
-                    customPrompt.trim() === '' ||
-                    customPrompt === '[CUSTOM_PROMPT_PLACEHOLDER]' ||
-                    customPrompt.startsWith('[Enter your custom system prompt here]')) {
-                    showStatus('Set a custom prompt in Settings', 'error');
-                    fabElement.classList.remove('lpp-loading');
-                    return;
-                }
-                systemPrompt = customPrompt;
-            }
+        busy = false;
+        fabElement.classList.remove('lpp-loading');
+        mainButton.removeAttribute('aria-busy');
 
-            const response = await new Promise((resolve, reject) => {
-                chrome.runtime.sendMessage(
-                    { type: 'POLISH_TEXT', text: originalText, systemPrompt },
-                    (response) => {
-                        if (chrome.runtime.lastError) {
-                            reject(new Error(chrome.runtime.lastError.message));
-                            return;
-                        }
-                        resolve(response);
-                    }
-                );
-            });
-
-            if (!response || !response.success) {
-                throw new Error(response?.error || 'Failed to polish text');
-            }
-
-            const success = setInputText(inputElement, response.text);
-
-            if (success) {
-                fabElement.classList.remove('lpp-loading');
-
-                // Sparkle effect!
-                playSparkle();
-
-                showStatus('Done', 'success');
-            } else {
-                throw new Error('Failed to update input field');
-            }
-
-        } catch (error) {
-            console.error('[PromptSmith] Polish error:', error);
-            fabElement.classList.remove('lpp-loading');
-            showStatus('Failed to polish', 'error');
-        }
-    }
-
-    // ============================================================
-    // STATUS POPUP
-    // ============================================================
-
-    let statusTimer = null;
-
-    function showStatus(message, type = 'info') {
-        if (statusTimer) clearTimeout(statusTimer);
-
-        let el = document.querySelector('.lpp-status');
-        if (!el) {
-            el = document.createElement('div');
-            el.className = 'lpp-status';
-            document.body.appendChild(el);
+        if (!response || !response.success) {
+            console.warn('[PromptSmith] Polish failed:', response?.errorCode || 'UNKNOWN');
+            const [message, action] = describeError(response);
+            showStatus(message, 'error', action);
+            return;
         }
 
-        // Position next to the FAB
-        if (fabElement) {
-            const r = fabElement.getBoundingClientRect();
-            el.style.top = `${r.top + r.height / 2 - 10}px`;
-            // Place to the left of the FAB
-            el.style.left = 'auto';
-            el.style.right = `${window.innerWidth - r.left + 8}px`;
+        // Don't clobber edits the user made while waiting.
+        if (!input.isConnected || getInputText(input) !== fullOriginal) {
+            showStatus('Input changed · polish discarded', 'error');
+            return;
         }
 
-        el.textContent = message;
-        el.className = `lpp-status lpp-${type}`;
-
-        // Force reflow then fade in
-        void el.offsetWidth;
-        el.classList.add('lpp-visible');
-
-        const duration = type === 'info' ? 10000 : 2500;
-        statusTimer = setTimeout(() => {
-            el.classList.remove('lpp-visible');
-            setTimeout(() => el.remove(), 250);
-            statusTimer = null;
-        }, duration);
-    }
-
-    // ============================================================
-    // KEEP ALIVE
-    // ============================================================
-
-    function connectKeepAlive() {
-        try {
-            const port = chrome.runtime.connect({ name: 'keep-alive' });
-            port.onDisconnect.addListener(() => {
-                setTimeout(connectKeepAlive, 1000);
-            });
-            const interval = setInterval(() => {
-                try { port.postMessage({ type: 'ping' }); } catch (e) { clearInterval(interval); }
-            }, 20000);
-        } catch (e) {
-            console.error('[PromptSmith] Error connecting keep-alive:', e);
+        const ok = selection ? setInputText(input, response.text, selection.select) : setInputText(input, response.text);
+        if (!ok) {
+            showStatus('Could not update the input', 'error');
+            return;
         }
+
+        playSparkle();
+        showStatus('Done', 'success', {
+            label: 'Undo',
+            onClick: () => {
+                if (setInputText(input, fullOriginal)) showStatus('Restored', 'success');
+            },
+        });
     }
 
     // ============================================================
@@ -896,88 +665,59 @@
     // ============================================================
 
     function ensureFAB() {
-        // Re-inject if our FAB was wiped by a hard SPA re-render
-        if (fabElement && document.body.contains(fabElement)) return;
+        // Re-inject if our UI was wiped by a hard SPA re-render
+        if (!rootElement || !document.body.contains(rootElement)) createUI();
 
-        fabElement = createFAB();
-
-        const inputElement = findInputElement();
-        if (inputElement) {
-            positionFAB(inputElement);
-            attachTracker(inputElement);
-        }
+        const input = findInputElement();
+        if (input && input !== lastInputElement) attachTracker(input);
+        else positionFAB(lastInputElement);
     }
 
     async function init() {
-        await loadPersonas();
-
         currentSite = detectSite();
         if (!currentSite) return;
 
+        await loadPersonas();
+
         const storage = await chrome.storage.sync.get(['enabledSites', 'activePersona', 'customPersonaPrompts']);
         const enabledSites = storage.enabledSites || { chatgpt: true, claude: true, gemini: true };
+        if (enabledSites[currentSite] === false) return;
+
         customPersonaPrompts = storage.customPersonaPrompts || {};
+        if (PERSONAS[storage.activePersona]) currentPersona = storage.activePersona;
 
-        if (enabledSites[currentSite] === false) {
-            console.log(`[PromptSmith] ${currentSite} is disabled in settings.`);
-            return;
-        }
-
-        injectStyles();
-
-        // MutationObserver: re-inject FAB if wiped, re-track if input changes
-        let lastInputElement = null;
+        const { fabPositions = {} } = await chrome.storage.local.get('fabPositions');
+        fabDragOffset = fabPositions[currentSite] || null;
 
         const observer = new MutationObserver(() => {
-            if (debounceTimer) clearTimeout(debounceTimer);
-            debounceTimer = setTimeout(() => {
-                ensureFAB();
-
-                const input = findInputElement();
-                if (input && input !== lastInputElement) {
-                    lastInputElement = input;
-                    positionFAB(input);
-                    attachTracker(input);
-                }
-            }, CONFIG.DEBOUNCE_DELAY);
+            clearTimeout(debounceTimer);
+            debounceTimer = setTimeout(ensureFAB, CONFIG.DEBOUNCE_DELAY);
         });
-
         observer.observe(document.body, { childList: true, subtree: true });
 
-        // Initial injection with slight delay for SPA hydration
-        setTimeout(() => {
-            ensureFAB();
-            const input = findInputElement();
-            if (input) {
-                lastInputElement = input;
-                positionFAB(input);
-                attachTracker(input);
-            }
-        }, 1000);
+        // Follow the host page's light/dark scheme.
+        const themeObserver = new MutationObserver(applyTheme);
+        themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-mode', 'style'] });
+        themeObserver.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+        darkScheme.addEventListener('change', applyTheme);
 
-        // Log AI mode
-        chrome.runtime.sendMessage({ type: 'GET_AI_MODE' }, (response) => {
-            if (response) console.log('[PromptSmith] AI Mode:', response.status);
+        // Initial injection with slight delay for SPA hydration
+        setTimeout(ensureFAB, 1000);
+
+        chrome.runtime.onMessage.addListener((message) => {
+            if (message?.type === 'POLISH_SHORTCUT') {
+                if (!rootElement) ensureFAB();
+                polishCurrentInput();
+            }
         });
 
-        connectKeepAlive();
-
-        // Sync storage changes
         chrome.storage.onChanged.addListener((changes, namespace) => {
-            if (namespace === 'sync') {
-                if (changes.customPersonaPrompts) {
-                    customPersonaPrompts = changes.customPersonaPrompts.newValue || {};
-                }
-                if (changes.activePersona && changes.activePersona.newValue) {
-                    const newPersona = changes.activePersona.newValue;
-                    if (PERSONAS && PERSONAS[newPersona]) {
-                        currentPersona = newPersona;
-                        if (fabElement) {
-                            fabElement.textContent = PERSONAS[newPersona].icon;
-                            fabElement.title = `Polish with ${PERSONAS[newPersona].label} · Right-click to change persona`;
-                        }
-                    }
-                }
+            if (namespace !== 'sync') return;
+            if (changes.customPersonaPrompts) customPersonaPrompts = changes.customPersonaPrompts.newValue || {};
+            const next = changes.activePersona?.newValue;
+            if (next && PERSONAS[next]) {
+                currentPersona = next;
+                updatePersonaUI();
             }
         });
     }

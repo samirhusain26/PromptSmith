@@ -1,419 +1,304 @@
 /**
  * PromptSmith - Unified AI Service
- * 
- * Implements strict mode system:
- * Mode 1: Cloud (Gemini Flash or Groq) - Requires API Key
- * Mode 2: Local (Gemini Nano via LanguageModel API) - Requires Chrome built-in AI
+ *
+ * Mode 1: Cloud (Gemini or Groq) - requires an API key, calls the provider directly.
+ * Mode 2: Local (Gemini Nano via the `LanguageModel` Prompt API).
+ *
+ * The Prompt API is not documented for workers, so when `LanguageModel` is missing in the
+ * service worker, local calls are proxied to an offscreen document that runs this same code.
  */
 
-import { GEMINI_API_BASE_URL, DEFAULT_GEMINI_MODEL, GROQ_API_ENDPOINT, DEFAULT_GROQ_MODEL } from './constants.js';
+import { GEMINI_API_BASE_URL, GROQ_API_ENDPOINT, resolveCloudModel } from './constants.js';
 import { META_PROMPT } from './prompts.js';
 
-// Cache for AI session
-let localAISession = null;
-let cachedSystemPrompt = null;
+const LM_OPTIONS = {
+    expectedInputs: [{ type: 'text', languages: ['en'] }],
+    expectedOutputs: [{ type: 'text', languages: ['en'] }]
+};
+
+const hasLanguageModel = () => typeof LanguageModel !== 'undefined';
+const canUseOffscreen = () => typeof chrome !== 'undefined' && !!chrome.offscreen;
+
+const wrapUserInput = (text) => `--- USER INPUT TO REWRITE ---\n${text}\n--- END USER INPUT ---`;
+const fullInstruction = (systemInstruction) => `${systemInstruction}\n${META_PROMPT}`;
 
 // ============================================================
-// LOCAL AI (Gemini Nano) FUNCTIONS
+// OFFSCREEN PROXY (service worker only)
+// ============================================================
+
+let offscreenCreating = null;
+
+async function ensureOffscreen() {
+    const url = chrome.runtime.getURL('offscreen.html');
+    const existing = await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'], documentUrls: [url] });
+    if (existing.length) return;
+    offscreenCreating ??= chrome.offscreen.createDocument({
+        url: 'offscreen.html',
+        reasons: ['WORKERS'],
+        justification: 'Run Chrome built-in on-device AI (Prompt API), which is not exposed to service workers.'
+    }).finally(() => { offscreenCreating = null; });
+    await offscreenCreating;
+}
+
+async function callOffscreen(type, payload = {}) {
+    await ensureOffscreen();
+    return chrome.runtime.sendMessage({ target: 'offscreen', type, ...payload });
+}
+
+// ============================================================
+// LOCAL AI (Gemini Nano)
 // ============================================================
 
 /**
- * Check if local AI (Gemini Nano) is available
- * @returns {Promise<{available: boolean, reason?: string}>}
+ * @returns {Promise<{available: boolean, state: 'available'|'downloadable'|'downloading'|'unavailable'|'unsupported', reason?: string}>}
  */
 async function checkLocalAIAvailability() {
-    try {
-        // 1. Try modern `self.ai.languageModel` API
-        if (self.ai && self.ai.languageModel) {
-            const capabilities = await self.ai.languageModel.capabilities();
-
-            if (capabilities.available === 'readily') {
-                return { available: true };
-            } else {
-                return {
-                    available: false,
-                    reason: `Model status: ${capabilities.available}`
-                };
-            }
-        }
-
-        // 2. Fallback to `LanguageModel` global (Origin Trial API)
-        if (typeof LanguageModel !== 'undefined') {
-            const availability = await LanguageModel.availability();
-
-            if (availability === 'available') {
-                return { available: true };
-            } else {
-                return {
-                    available: false,
-                    reason: `Model status: ${availability}`
-                };
-            }
-        }
-
-        return {
-            available: false,
-            reason: 'Chrome AI API not found. Enable chrome://flags/#optimization-guide-on-device-model'
-        };
-
-    } catch (error) {
-        console.error('[AI Service] Error checking local AI:', error);
-        return {
-            available: false,
-            reason: `Error: ${error.message}`
-        };
-    }
-}
-
-/**
- * Create or reuse a local AI session
- * @param {string} systemPrompt - The system instruction for the AI
- * @returns {Promise<object>} - The AI session
- */
-async function getLocalAISession(systemPrompt) {
-    try {
-        // Destroy existing session if system prompt changed
-        if (localAISession && cachedSystemPrompt !== systemPrompt) {
-            if (localAISession.destroy) localAISession.destroy();
-            localAISession = null;
-        }
-
-        // Reuse existing session
-        if (localAISession) {
-            return localAISession;
-        }
-
-        // Create new session
-        console.log('[AI Service] Creating new local AI session...');
-
-        // Try modern API
-        if (self.ai && self.ai.languageModel) {
-            localAISession = await self.ai.languageModel.create({
-                systemPrompt: systemPrompt
-            });
-        }
-        // Fallback to legacy API
-        else if (typeof LanguageModel !== 'undefined') {
-            localAISession = await LanguageModel.create({
-                systemPrompt: systemPrompt
-            });
-        } else {
-            throw new Error('Local AI API not found');
-        }
-
-        cachedSystemPrompt = systemPrompt;
-        return localAISession;
-
-    } catch (error) {
-        console.error('[AI Service] Error creating local AI session:', error);
-        throw error;
-    }
-}
-
-/**
- * Generate text using local AI (Gemini Nano)
- * @param {string} userPrompt - The user's input text to polish
- * @param {string} systemInstruction - The system instruction for polishing
- * @returns {Promise<{success: boolean, text?: string, error?: string}>}
- */
-async function generateWithLocalAI(userPrompt, systemInstruction) {
-    const startTotal = performance.now();
-
-    // 3-LAYER PROMPT STRUCTURE
-    const combinedPrompt = `${systemInstruction}
-
---- USER INPUT TO REWRITE ---
-${userPrompt}
---- END USER INPUT ---
-${META_PROMPT}`;
-
-    try {
-        const sessionStart = performance.now();
-        const session = await getLocalAISession(systemInstruction);
-        const sessionTime = performance.now() - sessionStart;
-
-        const promptStart = performance.now();
-        const result = await session.prompt(combinedPrompt);
-        const promptTime = performance.now() - promptStart;
-
-        console.log(`[AI Service] Local AI generation: ${promptTime.toFixed(2)}ms`);
-
-        return {
-            success: true,
-            text: result,
-            metadata: {
-                sessionTime,
-                inferenceTime: promptTime,
-                totalTime: performance.now() - startTotal
-            }
-        };
-    } catch (error) {
-        return {
-            success: false,
-            error: error.message
-        };
-    }
-}
-
-// ============================================================
-// CLOUD AI (Gemini & Groq) FUNCTIONS
-// ============================================================
-
-/**
- * Generate text using cloud AI (Gemini Flash API)
- * @returns {Promise<{success: boolean, text?: string, error?: string}>}
- */
-async function generateWithCloudAI(userPrompt, systemInstruction, apiKey, model = DEFAULT_GEMINI_MODEL) {
-    const fullSystemInstruction = `${systemInstruction}\n${META_PROMPT}`;
-
-    const requestBody = {
-        contents: [{ parts: [{ text: `--- USER INPUT TO REWRITE ---\n${userPrompt}\n--- END USER INPUT ---` }] }],
-        systemInstruction: { parts: [{ text: fullSystemInstruction }] },
-        generationConfig: {
-            temperature: 0.7,
-            maxOutputTokens: 2048,
-        }
-    };
-
-    try {
-        const apiEndpoint = `${GEMINI_API_BASE_URL}/${model}:generateContent`;
-        const response = await fetch(`${apiEndpoint}?key=${apiKey}`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(requestBody)
-        });
-
-        if (!response.ok) {
-            const rawErrorText = await response.text();
-            let errorMessage = `HTTP ${response.status}: ${response.statusText}`;
-
+    if (!hasLanguageModel()) {
+        if (canUseOffscreen()) {
             try {
-                const errorData = JSON.parse(rawErrorText);
-                errorMessage = errorData.error?.message || errorMessage;
-            } catch (e) { /* ignore parse error */ }
-
-            if (response.status === 429) {
-                throw new Error(`Rate limit exceeded: ${errorMessage}`);
+                return await callOffscreen('LOCAL_AVAILABILITY');
+            } catch (error) {
+                return { available: false, state: 'unsupported', reason: 'On-device AI could not be started.' };
             }
-            throw new Error(errorMessage);
         }
-
-        const data = await response.json();
-        const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-
-        if (!text) throw new Error('Empty response from Gemini');
-
-        return { success: true, text: text };
-
+        return {
+            available: false,
+            state: 'unsupported',
+            reason: 'Chrome built-in AI (Prompt API) is not available in this browser.'
+        };
+    }
+    try {
+        const state = await LanguageModel.availability(LM_OPTIONS);
+        if (state === 'available') return { available: true, state };
+        const reasons = {
+            downloadable: 'Gemini Nano needs to be downloaded.',
+            downloading: 'Gemini Nano is downloading.',
+            unavailable: 'This device does not support Gemini Nano.'
+        };
+        return { available: false, state, reason: reasons[state] || `Model status: ${state}` };
     } catch (error) {
-        return { success: false, error: error.message };
+        return { available: false, state: 'unavailable', reason: error.message };
     }
 }
 
 /**
- * Generate text using Groq API
- * @returns {Promise<{success: boolean, text?: string, error?: string}>}
+ * Download Gemini Nano. Must be called from a user gesture in an extension page.
+ * @param {(fraction: number) => void} [onProgress]
  */
-async function generateWithGroqAI(userPrompt, systemInstruction, apiKey, model = DEFAULT_GROQ_MODEL) {
-    const requestBody = {
-        messages: [
-            { role: "system", content: `${systemInstruction}\n${META_PROMPT}` },
-            { role: "user", content: `--- USER INPUT TO REWRITE ---\n${userPrompt}\n--- END USER INPUT ---` }
-        ],
-        model: model,
-        temperature: 0.7,
-        max_tokens: 2048
-    };
-
-    try {
-        const response = await fetch(GROQ_API_ENDPOINT, {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'Authorization': `Bearer ${apiKey}`
-            },
-            body: JSON.stringify(requestBody)
-        });
-
-        if (!response.ok) {
-            const errorData = await response.json().catch(() => ({}));
-            const errorMessage = errorData.error?.message || `HTTP ${response.status}: ${response.statusText}`;
-            throw new Error(errorMessage);
+async function downloadLocalModel(onProgress) {
+    if (!hasLanguageModel()) throw new Error('Chrome built-in AI (Prompt API) is not available in this browser.');
+    const session = await LanguageModel.create({
+        ...LM_OPTIONS,
+        monitor(m) {
+            m.addEventListener('downloadprogress', (e) => onProgress?.(e.loaded));
         }
+    });
+    session.destroy();
+}
 
-        const data = await response.json();
-        const text = data.choices?.[0]?.message?.content;
+// One base session per system prompt; each polish runs in a clone so context never accumulates.
+let baseSession = null;
+let baseSessionPrompt = null;
 
-        if (!text) throw new Error('Empty response from Groq');
+async function getBaseSession(instruction) {
+    if (baseSession && baseSessionPrompt === instruction) return baseSession;
+    baseSession?.destroy();
+    baseSession = null;
+    const session = await LanguageModel.create({
+        ...LM_OPTIONS,
+        initialPrompts: [{ role: 'system', content: instruction }]
+    });
+    baseSession = session;
+    baseSessionPrompt = instruction;
+    return session;
+}
 
-        return { success: true, text: text };
-
-    } catch (error) {
-        return { success: false, error: error.message };
+/** @returns {Promise<{success: boolean, text?: string, error?: string, errorCode?: string}>} */
+async function generateWithLocalAI(userPrompt, systemInstruction) {
+    if (!hasLanguageModel() && canUseOffscreen()) {
+        try {
+            return await callOffscreen('LOCAL_PROMPT', { userPrompt, systemInstruction });
+        } catch (error) {
+            return { success: false, error: 'On-device AI could not be started.', errorCode: 'NANO_UNAVAILABLE' };
+        }
     }
+    let session;
+    try {
+        const base = await getBaseSession(fullInstruction(systemInstruction));
+        session = await base.clone();
+        const text = await session.prompt(wrapUserInput(userPrompt));
+        return text ? { success: true, text } : { success: false, error: 'Empty response from Gemini Nano', errorCode: 'EMPTY' };
+    } catch (error) {
+        return { success: false, error: `Gemini Nano error: ${error.name || 'Error'}`, errorCode: 'UNKNOWN' };
+    } finally {
+        session?.destroy();
+    }
+}
+
+// ============================================================
+// CLOUD AI (Gemini & Groq)
+// ============================================================
+
+function parseRetryAfter(response, errorData) {
+    const header = response.headers.get('retry-after');
+    if (header) {
+        const secs = Number(header);
+        if (Number.isFinite(secs)) return Math.ceil(secs);
+        const date = Date.parse(header);
+        if (!Number.isNaN(date)) return Math.max(0, Math.ceil((date - Date.now()) / 1000));
+    }
+    // Gemini: error.details[] contains google.rpc.RetryInfo { retryDelay: "12s" }
+    const retryInfo = errorData?.error?.details?.find(d => d['@type']?.endsWith('RetryInfo'));
+    const secs = parseFloat(retryInfo?.retryDelay);
+    return Number.isFinite(secs) ? Math.ceil(secs) : undefined;
+}
+
+async function httpError(response, providerName) {
+    const errorData = await response.json().catch(() => ({}));
+    const status = response.status;
+    if (status === 401 || status === 403) {
+        return { success: false, error: `${providerName} rejected the API key.`, errorCode: 'INVALID_KEY' };
+    }
+    if (status === 429) {
+        return { success: false, error: `${providerName} rate limit reached.`, errorCode: 'RATE_LIMIT', retryAfter: parseRetryAfter(response, errorData) };
+    }
+    const detail = String(errorData?.error?.message || response.statusText || '').slice(0, 200);
+    return { success: false, error: `${providerName} error (HTTP ${status})${detail ? `: ${detail}` : ''}`, errorCode: 'UNKNOWN' };
+}
+
+async function postJson(url, headers, body, providerName) {
+    let response;
+    try {
+        response = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...headers },
+            body: JSON.stringify(body)
+        });
+    } catch (error) {
+        return { error: { success: false, error: `Could not reach ${providerName}. Check your connection.`, errorCode: 'NETWORK' } };
+    }
+    if (!response.ok) return { error: await httpError(response, providerName) };
+    try {
+        return { data: await response.json() };
+    } catch (error) {
+        return { error: { success: false, error: `Invalid response from ${providerName}.`, errorCode: 'UNKNOWN' } };
+    }
+}
+
+async function generateWithGemini(userPrompt, systemInstruction, apiKey, model) {
+    const { data, error } = await postJson(
+        `${GEMINI_API_BASE_URL}/${model}:generateContent`,
+        { 'x-goog-api-key': apiKey },
+        {
+            contents: [{ role: 'user', parts: [{ text: wrapUserInput(userPrompt) }] }],
+            systemInstruction: { parts: [{ text: fullInstruction(systemInstruction) }] },
+            generationConfig: { temperature: 0.7, maxOutputTokens: 2048 }
+        },
+        'Gemini'
+    );
+    if (error) return error;
+    const text = data.candidates?.[0]?.content?.parts?.map(p => p.text || '').join('');
+    return text ? { success: true, text } : { success: false, error: 'Empty response from Gemini', errorCode: 'EMPTY' };
+}
+
+async function generateWithGroq(userPrompt, systemInstruction, apiKey, model) {
+    const { data, error } = await postJson(
+        GROQ_API_ENDPOINT,
+        { Authorization: `Bearer ${apiKey}` },
+        {
+            messages: [
+                { role: 'system', content: fullInstruction(systemInstruction) },
+                { role: 'user', content: wrapUserInput(userPrompt) }
+            ],
+            model,
+            temperature: 0.7,
+            max_tokens: 2048
+        },
+        'Groq'
+    );
+    if (error) return error;
+    const text = data.choices?.[0]?.message?.content;
+    return text ? { success: true, text } : { success: false, error: 'Empty response from Groq', errorCode: 'EMPTY' };
 }
 
 // ============================================================
 // UNIFIED API
 // ============================================================
 
-/**
- * Get the current AI mode based on storage settings and availability
- * @returns {Promise<{mode: string, status: string, details: string}>}
- */
+const NANO_ERROR_CODES = { downloadable: 'NANO_DOWNLOADABLE', downloading: 'NANO_DOWNLOADING' };
+
+/** @returns {Promise<{mode: string, status: string, details: string}>} */
 async function getAIMode() {
-    let preferredMode = 'cloud';
-    let cloudProvider = 'gemini';
-    let hasGeminiKey = false;
-    let hasGroqKey = false;
+    const storage = await chrome.storage.sync.get(['aiMode', 'cloudProvider', 'geminiApiKey', 'groqApiKey']).catch(() => ({}));
+    const preferredMode = storage.aiMode || 'cloud';
 
-    try {
-        const storage = await chrome.storage.sync.get(['aiMode', 'cloudProvider', 'geminiApiKey', 'groqApiKey']);
-        preferredMode = storage.aiMode || 'cloud';
-        cloudProvider = storage.cloudProvider || 'gemini';
-        hasGeminiKey = !!(storage.geminiApiKey && storage.geminiApiKey.trim());
-        hasGroqKey = !!(storage.groqApiKey && storage.groqApiKey.trim());
-    } catch (e) {
-        console.warn('Error reading config:', e);
-    }
-
-    const localAvailability = await checkLocalAIAvailability();
-
-    // Mode: Local
     if (preferredMode === 'local') {
-        if (localAvailability.available) {
-            return {
-                mode: 'local',
-                status: '⚡ Local Only',
-                details: 'Using on-device Chrome AI.'
-            };
+        const local = await checkLocalAIAvailability();
+        if (local.available) {
+            return { mode: 'local', status: '⚡ Local Only', details: 'Using on-device Chrome AI.' };
         }
-        return {
-            mode: 'none',
-            status: '❌ Local AI Unavailable',
-            details: localAvailability.reason || 'Browser does not support Gemini Nano.'
-        };
+        return { mode: 'none', status: '❌ Local AI Unavailable', details: local.reason || 'Browser does not support Gemini Nano.' };
     }
 
-    // Mode: Cloud
-    // Note: preferredMode defaults to 'cloud' if 'auto' or 'hybrid' was previously set
-    if (preferredMode === 'cloud' || preferredMode === 'auto' || preferredMode === 'hybrid') {
-        if (cloudProvider === 'groq') {
-            if (hasGroqKey) {
-                return {
-                    mode: 'cloud',
-                    status: '☁️ Cloud Only (Groq)',
-                    details: 'Using Groq API.'
-                };
-            }
-            return { mode: 'none', status: '❌ Groq Key Required', details: 'Please enter your Groq API Key.' };
-        } else {
-            // Default to Gemini
-            if (hasGeminiKey) {
-                return {
-                    mode: 'cloud',
-                    status: '☁️ Cloud Only (Gemini)',
-                    details: 'Using Google Gemini API.'
-                };
-            }
-            return { mode: 'none', status: '❌ Gemini Key Required', details: 'Please enter your Gemini API Key.' };
-        }
+    if (storage.cloudProvider === 'groq') {
+        return storage.groqApiKey?.trim()
+            ? { mode: 'cloud', status: '☁️ Cloud Only (Groq)', details: 'Using Groq API.' }
+            : { mode: 'none', status: '❌ Groq Key Required', details: 'Please enter your Groq API Key.' };
     }
-
-    return {
-        mode: 'none',
-        status: '⚠️ Select AI Mode',
-        details: 'Please choose Local or Cloud in settings.'
-    };
+    return storage.geminiApiKey?.trim()
+        ? { mode: 'cloud', status: '☁️ Cloud Only (Gemini)', details: 'Using Google Gemini API.' }
+        : { mode: 'none', status: '❌ Gemini Key Required', details: 'Please enter your Gemini API Key.' };
 }
 
+const cleanAIResponse = (text) => {
+    const match = text.match(/<result>([\s\S]*?)<\/result>/i);
+    return (match ? match[1] : text).trim();
+};
+
 /**
- * Main unified function to generate polished text
- * @param {string} userPrompt
- * @param {string} systemInstruction
- * @returns {Promise<{success: boolean, text?: string, error?: string, mode: string}>}
+ * @returns {Promise<{success: boolean, text?: string, error?: string, errorCode?: string, retryAfter?: number, mode: string}>}
  */
 async function generatePolishedText(userPrompt, systemInstruction) {
-    console.log('[AI Service] generatePolishedText called');
-
-    let preferredMode = 'cloud';
-    let cloudProvider = 'gemini';
-    let config = {};
-
+    let storage;
     try {
-        const storage = await chrome.storage.sync.get(['geminiApiKey', 'groqApiKey', 'groqModel', 'cloudModel', 'aiMode', 'cloudProvider']);
-
-        preferredMode = storage.aiMode || 'cloud';
-        cloudProvider = storage.cloudProvider || 'gemini';
-
-        config = {
-            geminiApiKey: storage.geminiApiKey,
-            geminiModel: storage.cloudModel || DEFAULT_GEMINI_MODEL, // Unified cloud model key
-            groqApiKey: storage.groqApiKey,
-            groqModel: storage.cloudModel || DEFAULT_GROQ_MODEL    // Unified cloud model key
-        };
-
-        // Safety check: if provider is groq but model seems to be gemini, switch to default groq
-        if (cloudProvider === 'groq' && config.groqModel.startsWith('gemini')) {
-            config.groqModel = DEFAULT_GROQ_MODEL;
-        }
-        // Vice versa
-        if (cloudProvider === 'gemini' && !config.geminiModel.startsWith('gemini')) {
-            config.geminiModel = DEFAULT_GEMINI_MODEL;
-        }
-
+        storage = await chrome.storage.sync.get(['geminiApiKey', 'groqApiKey', 'cloudModel', 'aiMode', 'cloudProvider']);
     } catch (error) {
-        console.error('[AI Service] Error accessing storage:', error);
-        return { success: false, error: 'Storage access failed', mode: 'none' };
+        return { success: false, error: 'Storage access failed', errorCode: 'UNKNOWN', mode: 'none' };
     }
 
-    const cleanAIResponse = (text) => {
-        if (!text) return '';
-        const match = text.match(/<result>([\s\S]*?)<\/result>/i);
-        return match && match[1] ? match[1].trim() : text.trim();
-    };
+    const finish = (result, mode) => result.success
+        ? { success: true, text: cleanAIResponse(result.text), mode }
+        : { ...result, mode };
 
-    // 1. Local Mode Execution
-    if (preferredMode === 'local') {
+    if (storage.aiMode === 'local') {
         const avail = await checkLocalAIAvailability();
         if (!avail.available) {
-            return { success: false, error: 'Gemini Nano unavailable: ' + avail.reason, mode: 'local' };
+            return {
+                success: false,
+                error: `Gemini Nano unavailable: ${avail.reason}`,
+                errorCode: NANO_ERROR_CODES[avail.state] || 'NANO_UNAVAILABLE',
+                mode: 'local'
+            };
         }
-
-        const result = await generateWithLocalAI(userPrompt, systemInstruction);
-        if (result.success) {
-            return { success: true, text: cleanAIResponse(result.text), mode: 'local' };
-        }
-        return { success: false, error: result.error, mode: 'local' };
+        return finish(await generateWithLocalAI(userPrompt, systemInstruction), 'local');
     }
 
-    // 2. Cloud Mode Execution
-    // Treat 'auto' and 'hybrid' as 'cloud' to gracefully migrate legacy users
-    if (preferredMode === 'cloud' || preferredMode === 'auto' || preferredMode === 'hybrid') {
-        let result;
-        if (cloudProvider === 'groq') {
-            if (!config.groqApiKey) return { success: false, error: 'Groq API Key missing', mode: 'cloud' };
-            result = await generateWithGroqAI(userPrompt, systemInstruction, config.groqApiKey, config.groqModel);
-        } else {
-            if (!config.geminiApiKey) return { success: false, error: 'Gemini API Key missing', mode: 'cloud' };
-            result = await generateWithCloudAI(userPrompt, systemInstruction, config.geminiApiKey, config.geminiModel);
-        }
-
-        if (result.success) {
-            return { success: true, text: cleanAIResponse(result.text), mode: `cloud-${cloudProvider}` };
-        }
-        return { success: false, error: result.error, mode: 'cloud' };
+    const provider = storage.cloudProvider === 'groq' ? 'groq' : 'gemini';
+    const model = resolveCloudModel(provider, storage.cloudModel);
+    const apiKey = (provider === 'groq' ? storage.groqApiKey : storage.geminiApiKey)?.trim();
+    if (!apiKey) {
+        return { success: false, error: `${provider === 'groq' ? 'Groq' : 'Gemini'} API key missing`, errorCode: 'NO_KEY', mode: 'cloud' };
     }
-
-    return {
-        success: false,
-        error: 'Invalid AI Mode. Please check settings.',
-        mode: 'none'
-    };
+    const result = provider === 'groq'
+        ? await generateWithGroq(userPrompt, systemInstruction, apiKey, model)
+        : await generateWithGemini(userPrompt, systemInstruction, apiKey, model);
+    return finish(result, result.success ? `cloud-${provider}` : 'cloud');
 }
 
 export const AIService = {
     generatePolishedText,
     checkLocalAIAvailability,
-    getAIMode
+    downloadLocalModel,
+    getAIMode,
+    generateWithLocalAI
 };

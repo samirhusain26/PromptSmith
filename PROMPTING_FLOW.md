@@ -59,7 +59,7 @@ PERSONAS = module.PERSONAS;
 **File:** `content.js` → `handlePolishClick()`
 
 1. User types a prompt in ChatGPT/Claude/Gemini.
-2. User clicks the ✨ Polish button (or selects a persona from the dropdown).
+2. User clicks the ✨ Polish button, picks a persona from its chevron, or presses the keyboard shortcut (`polish-prompt`, `Alt+Shift+P`; background relays it as a `POLISH_SHORTCUT` message). If text is selected, only the selection is polished and replaced.
 3. `content.js` extracts text and identifies the active `systemPrompt` (prioritizing custom user overrides from storage).
 4. Sends a message to the background service worker:
    ```javascript
@@ -74,7 +74,7 @@ PERSONAS = module.PERSONAS;
 
 **File:** `background.js`
 
-The background script acts as a bridge, passing the request to the `AIService` and managing prompt history for the user.
+The background script acts as a bridge, passing the request to the `AIService` and saving prompt history (skipped when the user turns history off). On failure it returns `{success:false, errorCode, error, retryAfter?}` (`NO_KEY`, `INVALID_KEY`, `RATE_LIMIT`, `NANO_DOWNLOADABLE`, `NANO_DOWNLOADING`, `NANO_UNAVAILABLE`, `NETWORK`, `EMPTY`, `UNKNOWN`), which the content script turns into an actionable message (e.g. a shortcut to Settings). Prompt text and keys are never logged.
 
 ### Step 4: AI Service & Prompt Assembly
 
@@ -114,7 +114,7 @@ const cleanAIResponse = (text) => {
 
 **File:** `content.js`
 
-The polished text is returned to the content script, which injects it back into the active input field using `document.execCommand('insertText', ...)` to ensure compatibility with React-based editors (ChatGPT/Claude).
+The polished text is returned to the content script, which injects it back into the active input field using `document.execCommand('insertText', ...)` to ensure compatibility with React-based editors (ChatGPT/Claude). The original text is kept so **Undo** can restore it.
 
 ---
 

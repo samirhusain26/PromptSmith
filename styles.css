@@ -1,423 +1,318 @@
 /**
- * PromptSmith - Content Styles
- * Light & Airy Theme v2.0 - "Weightless Utility"
- * Sky & Stone palette with translucent, floating elements
+ * PromptSmith - Content Styles (injected into ChatGPT, Claude, Gemini)
+ * Everything is scoped under .lpp-root so host pages are never restyled.
+ * Theme follows the host page via [data-lpp-theme] (set by content.js), else the OS.
  */
 
-/* =========================================
-   CSS VARIABLES (Style Guide v2.0)
-   ========================================= */
-
-:root {
-    /* Palette: Light & Airy */
-    --ps-primary: #0EA5E9;
-    /* Airy Blue */
-    --ps-primary-hover: #0284C7;
-    /* Deep Sky */
-    --ps-primary-subtle: #E0F2FE;
-    /* Pale Blue Background */
-
-    --ps-success: #2DD4BF;
-    /* Soft Mint */
-    --ps-error: #FB7185;
-    /* Pale Rose */
-
-    /* Neutrals */
-    --ps-bg: #FFFFFF;
-    /* Pure White */
-    --ps-surface: #F8FAFC;
-    /* Vapor Gray */
-    --ps-border: #E2E8F0;
-    /* Mist */
-
-    /* Text */
-    --ps-text-main: #334155;
-    /* Slate 700 (Ink) */
-    --ps-text-muted: #94A3B8;
-    /* Slate 400 (Stone) */
-
-    /* Physics */
-    --ps-shadow: 0 10px 30px -10px rgba(0, 0, 0, 0.08);
-    --ps-shadow-lg: 0 20px 40px -10px rgba(0, 0, 0, 0.05);
-    --ps-radius: 8px;
-    --ps-radius-sm: 6px;
-
-    /* Typography */
-    --ps-font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+.lpp-root {
+    --lpp-accent: #10a37f;
+    --lpp-accent-hover: #0e906f;
+    --lpp-on-accent: #ffffff;
+    --lpp-surface: light-dark(#ffffff, #2b2b2b);
+    --lpp-text: light-dark(#1f1f1f, #ececec);
+    --lpp-muted: light-dark(#5c5c5c, #a8a8a8);
+    --lpp-border: light-dark(rgb(0 0 0 / 0.12), rgb(255 255 255 / 0.14));
+    --lpp-hover: light-dark(rgb(0 0 0 / 0.06), rgb(255 255 255 / 0.09));
+    --lpp-error: light-dark(#b42318, #fca5a5);
+    --lpp-success: light-dark(#067647, #86efac);
+    --lpp-font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
 }
 
-/* Dark Mode (Muted Slate, not Pitch Black) */
-@media (prefers-color-scheme: dark) {
-    :root {
-        --ps-primary: #38BDF8;
-        /* Lighter Sky for Dark Mode */
-        --ps-primary-subtle: #0F172A;
-
-        --ps-bg: #1e293b;
-        /* Slate 800 */
-        --ps-surface: #334155;
-        /* Slate 700 */
-        --ps-border: #475569;
-        /* Slate 600 */
-
-        --ps-text-main: #F1F5F9;
-        /* Slate 100 */
-        --ps-text-muted: #94A3B8;
-        /* Slate 400 */
-
-        --ps-shadow: 0 10px 30px -10px rgba(0, 0, 0, 0.5);
-        --ps-shadow-lg: 0 20px 40px -10px rgba(0, 0, 0, 0.4);
-    }
+.lpp-root[data-lpp-site="claude"] {
+    --lpp-accent: #c96442;
+    --lpp-accent-hover: #b4583a;
 }
 
-/* =========================================
-   BASE BUTTON STYLES - Translucent & Airy
-   ========================================= */
-
-.lpp-button-group {
-    display: inline-flex;
-    position: relative;
-    align-items: center;
-    border-radius: var(--ps-radius-sm);
-    /* Translucent blue tint - not solid */
-    background: rgba(14, 165, 233, 0.1);
-    border: 1px solid rgba(14, 165, 233, 0.2);
-    color: var(--ps-primary);
-    transition: all 0.2s ease;
-    z-index: 10000;
-    margin: 4px;
-    height: 36px;
-    font-family: var(--ps-font);
+.lpp-root[data-lpp-site="gemini"] {
+    --lpp-accent: #1a73e8;
+    --lpp-accent-hover: #1765cc;
 }
 
-.lpp-button-group:hover {
-    background: var(--ps-primary);
-    border-color: var(--ps-primary);
-    color: #FFFFFF;
+/* Components with their own background adopt the host scheme. */
+.lpp-root :is(.lpp-fab, .lpp-menu, .lpp-status) {
+    color-scheme: light dark;
+    color: var(--lpp-text);
+    font-family: var(--lpp-font);
 }
 
-.lpp-button-group:active {
-    transform: scale(0.98);
+.lpp-root[data-lpp-theme="light"] :is(.lpp-fab, .lpp-menu, .lpp-status) {
+    color-scheme: only light;
 }
 
-/* Shared Button Reset */
-.lpp-button-group button {
+.lpp-root[data-lpp-theme="dark"] :is(.lpp-fab, .lpp-menu, .lpp-status) {
+    color-scheme: only dark;
+}
+
+/* Reset host button styles (e.g. Tailwind preflight) for our buttons only. */
+.lpp-root button {
     all: unset;
+    box-sizing: border-box;
     cursor: pointer;
-    color: inherit;
+}
+
+.lpp-root button:focus-visible {
+    outline: 2px solid var(--lpp-text);
+    outline-offset: 2px;
+}
+
+/* ── FAB: polish button + attached persona chevron ── */
+
+.lpp-root .lpp-fab {
+    position: fixed;
+    z-index: 2147483646;
+    display: flex;
+    align-items: stretch;
+    height: 32px;
+    border-radius: 16px;
+    background: var(--lpp-accent);
+    color: var(--lpp-on-accent);
+    box-shadow: 0 2px 8px rgb(0 0 0 / 0.25);
+    opacity: 0.85;
+    user-select: none;
+    transition: opacity 0.2s ease, box-shadow 0.15s ease;
+}
+
+.lpp-root .lpp-fab:hover,
+.lpp-root .lpp-fab:focus-within,
+.lpp-root .lpp-fab.lpp-dragging {
+    opacity: 1;
+    box-shadow: 0 4px 14px rgb(0 0 0 / 0.3);
+}
+
+.lpp-root .lpp-fab-main,
+.lpp-root .lpp-fab-more {
     display: flex;
     align-items: center;
     justify-content: center;
-    height: 100%;
-    transition: all 0.2s ease;
-    box-sizing: border-box;
-    font-family: var(--ps-font);
+    color: var(--lpp-on-accent);
+    min-height: 32px;
 }
 
-/* Main Action Button */
-.lpp-polish-action {
-    padding: 0 12px;
-    border-top-left-radius: var(--ps-radius-sm);
-    border-bottom-left-radius: var(--ps-radius-sm);
-    font-size: 14px;
-    font-weight: 400;
-    gap: 6px;
+.lpp-root .lpp-fab-main {
+    width: 34px;
+    border-radius: 16px 0 0 16px;
+    font-size: 15px;
+    line-height: 1;
+    cursor: grab;
+    touch-action: none; /* allow pointer dragging on touch */
 }
 
-.lpp-polish-action .lpp-icon {
-    font-size: 16px;
+.lpp-root .lpp-fab.lpp-dragging .lpp-fab-main {
+    cursor: grabbing;
 }
 
-/* Dropdown Trigger */
-.lpp-dropdown-trigger {
-    padding: 0 8px;
-    border-left: 1px solid rgba(14, 165, 233, 0.2);
-    border-top-right-radius: var(--ps-radius-sm);
-    border-bottom-right-radius: var(--ps-radius-sm);
-    font-size: 10px;
+.lpp-root .lpp-fab-more {
+    width: 24px; /* minimum touch target */
+    padding-right: 2px;
+    border-radius: 0 16px 16px 0;
+    border-left: 1px solid rgb(255 255 255 / 0.35);
 }
 
-.lpp-button-group:hover .lpp-dropdown-trigger {
-    border-left-color: rgba(255, 255, 255, 0.3);
+.lpp-root .lpp-fab-main:hover,
+.lpp-root .lpp-fab-more:hover,
+.lpp-root .lpp-fab-more[aria-expanded="true"] {
+    background: var(--lpp-accent-hover);
 }
 
-/* =========================================
-   GEMINI NATIVE THEME
-   ========================================= */
-
-.lpp-button-group.lpp-native-gemini {
-    background: transparent;
-    border: none;
-    box-shadow: none;
-    color: var(--ps-text-muted);
-    height: 40px;
-    margin: 0 4px;
-    border-radius: 20px;
+.lpp-root .lpp-fab.lpp-loading .lpp-fab-main {
+    cursor: progress;
 }
 
-.lpp-button-group.lpp-native-gemini:hover {
-    background: var(--ps-surface);
-    color: var(--ps-primary);
-}
-
-.lpp-button-group.lpp-native-gemini button {
-    color: inherit;
-}
-
-.lpp-button-group.lpp-native-gemini .lpp-polish-action {
-    border-radius: 20px 0 0 20px;
-    padding-left: 12px;
-}
-
-.lpp-button-group.lpp-native-gemini .lpp-dropdown-trigger {
-    border-radius: 0 20px 20px 0;
-    padding-right: 8px;
-    border-left: 1px solid var(--ps-border);
-}
-
-/* =========================================
-   DROPDOWN MENU - "The Sheet"
-   ========================================= */
-
-.lpp-dropdown-menu {
+.lpp-root .lpp-fab.lpp-loading::after {
+    content: '';
     position: absolute;
-    top: 100%;
-    right: 0;
-    margin-top: 8px;
-    /* Paper-like: semi-transparent white with blur */
-    background: rgba(255, 255, 255, 0.95);
-    backdrop-filter: blur(8px);
-    -webkit-backdrop-filter: blur(8px);
-    border: 1px solid #F1F5F9;
-    border-radius: var(--ps-radius);
-    padding: 6px;
-    min-width: 200px;
-    /* Diffuse, wide shadow */
-    box-shadow: var(--ps-shadow-lg);
-    display: none;
-    flex-direction: column;
-    gap: 2px;
-    z-index: 10001;
-    overflow: hidden;
-    animation: lpp-fade-in 0.15s ease-out;
-    font-family: var(--ps-font);
+    inset: -3px;
+    border-radius: 19px;
+    border: 2px solid var(--lpp-accent);
+    pointer-events: none;
 }
 
-/* Dark mode dropdown */
-@media (prefers-color-scheme: dark) {
-    .lpp-dropdown-menu {
-        background: rgba(30, 41, 59, 0.95);
-        border-color: var(--ps-border);
-    }
-}
+/* ── Persona menu (popover, anchored to its source button) ── */
 
-/* Portal Override */
-.lpp-dropdown-menu.lpp-dropdown-portal {
+.lpp-root .lpp-menu {
     position: fixed;
-    margin-top: 0;
-    right: auto;
-    display: flex;
-    z-index: 999999;
-}
-
-.lpp-button-group.open .lpp-dropdown-menu:not(.lpp-dropdown-portal) {
-    display: flex;
-}
-
-.lpp-dropdown-item {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 10px 14px;
-    border-radius: var(--ps-radius-sm);
-    cursor: pointer;
-    color: var(--ps-text-main);
+    inset: auto;
+    margin: 6px 0;
+    position-area: block-start span-inline-start;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    box-sizing: border-box;
+    width: max-content;
+    min-width: 200px;
+    max-width: 260px;
+    max-height: min(420px, 80vh);
+    overflow: auto;
+    padding: 4px;
+    border: 1px solid var(--lpp-border);
+    border-radius: 10px;
+    background: var(--lpp-surface);
+    box-shadow: 0 12px 32px -8px rgb(0 0 0 / 0.35);
     font-size: 13px;
     font-weight: 400;
-    transition: all 0.15s ease;
 }
 
-.lpp-dropdown-item:hover {
-    background: var(--ps-primary-subtle);
-    color: var(--ps-primary);
+.lpp-root .lpp-menu:popover-open {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
 }
 
-.lpp-dropdown-item.selected {
-    background: var(--ps-primary-subtle);
-    color: var(--ps-primary);
+.lpp-root .lpp-menu-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 8px 10px;
+    border-radius: 7px;
+    color: var(--lpp-text);
 }
 
-.lpp-item-icon {
-    font-size: 16px;
-    width: 20px;
-    text-align: center;
+.lpp-root .lpp-menu-item:hover {
+    background: var(--lpp-hover);
+}
+
+.lpp-root .lpp-menu-item:focus-visible {
+    background: var(--lpp-hover);
+    outline-offset: -2px;
+}
+
+.lpp-root .lpp-menu-item[aria-checked="true"] {
+    box-shadow: inset 3px 0 0 var(--lpp-accent);
+    background: var(--lpp-hover);
+}
+
+.lpp-root .lpp-item-icon {
+    width: 18px;
     flex-shrink: 0;
-    color: var(--ps-text-muted);
+    text-align: center;
+    font-size: 15px;
+    line-height: 18px;
 }
 
-.lpp-dropdown-item:hover .lpp-item-icon,
-.lpp-dropdown-item.selected .lpp-item-icon {
-    color: var(--ps-primary);
+.lpp-root .lpp-item-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
 }
 
-/* =========================================
-   STATES (Loading, Success, Error)
-   ========================================= */
-
-/* Shimmer Loading Animation */
-.lpp-button-group.lpp-loading {
-    pointer-events: none;
+.lpp-root .lpp-item-label {
+    font-weight: 500;
+    line-height: 18px;
 }
 
-.lpp-button-group.lpp-loading .lpp-icon {
-    background: linear-gradient(90deg, transparent 0%, rgba(14, 165, 233, 0.3) 50%, transparent 100%);
-    background-size: 200% 100%;
-    animation: lpp-shimmer 1.5s ease-in-out infinite;
-    -webkit-background-clip: text;
-    background-clip: text;
+.lpp-root .lpp-item-desc {
+    color: var(--lpp-muted);
+    font-size: 11px;
+    line-height: 1.35;
 }
 
-@keyframes lpp-shimmer {
-    0% {
-        background-position: 200% 0;
-    }
-
-    100% {
-        background-position: -200% 0;
-    }
+.lpp-root .lpp-menu-sep {
+    height: 1px;
+    margin: 4px 6px;
+    background: var(--lpp-border);
 }
 
-@keyframes lpp-fade-in {
-    from {
-        opacity: 0;
-        transform: translateY(-4px);
-    }
-
-    to {
-        opacity: 1;
-        transform: translateY(0);
-    }
+.lpp-root .lpp-menu-reset {
+    color: var(--lpp-muted);
+    font-size: 12px;
 }
 
-/* Success State - Soft Mint */
-.lpp-button-group.lpp-success {
-    background: rgba(45, 212, 191, 0.15);
-    border-color: rgba(45, 212, 191, 0.3);
-    color: var(--ps-success);
-    animation: lpp-success-glow 1s ease;
-}
+/* ── Status toast (anchored to the FAB's left; clickable when it has an action) ── */
 
-@keyframes lpp-success-glow {
-
-    0%,
-    100% {
-        box-shadow: none;
-    }
-
-    50% {
-        box-shadow: 0 0 0 4px rgba(45, 212, 191, 0.2);
-    }
-}
-
-/* Error State - Pale Rose */
-.lpp-button-group.lpp-error {
-    background: rgba(251, 113, 133, 0.15);
-    border-color: rgba(251, 113, 133, 0.3);
-    color: var(--ps-error);
-}
-
-/* =========================================
-   STATUS POPUP
-   ========================================= */
-
-.lpp-status-popup {
+.lpp-root .lpp-status {
     position: fixed;
-    bottom: 24px;
-    right: 24px;
-    padding: 14px 20px;
-    background: var(--ps-bg);
-    color: var(--ps-text-main);
-    font-family: var(--ps-font);
-    font-size: 14px;
-    font-weight: 400;
-    border-radius: var(--ps-radius);
-    box-shadow: var(--ps-shadow-lg);
-    z-index: 100000;
+    z-index: 2147483647;
+    translate: 0 -50%;
     display: flex;
     align-items: center;
-    gap: 10px;
-    animation: lpp-slide-in 0.3s cubic-bezier(0.16, 1, 0.3, 1);
-    border: 1px solid var(--ps-border);
-}
-
-.lpp-status-popup.lpp-success {
-    border-left: 4px solid var(--ps-success);
-}
-
-.lpp-status-popup.lpp-error {
-    border-left: 4px solid var(--ps-error);
-}
-
-.lpp-status-popup.lpp-info {
-    border-left: 4px solid var(--ps-primary);
-}
-
-@keyframes lpp-slide-in {
-    from {
-        opacity: 0;
-        transform: translateX(20px) translateY(10px);
-    }
-
-    to {
-        opacity: 1;
-        transform: translateX(0) translateY(0);
-    }
-}
-
-@keyframes lpp-slide-out {
-    from {
-        opacity: 1;
-        transform: translateX(0);
-    }
-
-    to {
-        opacity: 0;
-        transform: translateX(20px);
-    }
-}
-
-.lpp-status-popup.lpp-hiding {
-    animation: lpp-slide-out 0.3s ease forwards;
-}
-
-/* =========================================
-   TOOLTIP (Soft, not harsh black)
-   ========================================= */
-
-.lpp-tooltip {
-    position: fixed;
-    background: var(--ps-text-main);
-    color: var(--ps-bg);
-    padding: 8px 12px;
-    border-radius: var(--ps-radius-sm);
-    font-family: var(--ps-font);
+    gap: 6px;
+    padding: 6px 10px;
+    border: 1px solid var(--lpp-border);
+    border-radius: 8px;
+    background: var(--lpp-surface);
+    box-shadow: 0 6px 20px -6px rgb(0 0 0 / 0.3);
     font-size: 12px;
-    line-height: 1.4;
-    max-width: 200px;
-    z-index: 100001;
+    font-weight: 500;
+    line-height: 1.2;
+    white-space: nowrap;
+    opacity: 0;
+    visibility: hidden;
     pointer-events: none;
-    box-shadow: var(--ps-shadow);
-    animation: lpp-tooltip-in 0.1s ease-out;
 }
 
-@keyframes lpp-tooltip-in {
-    from {
-        opacity: 0;
-        transform: scale(0.95);
+.lpp-root .lpp-status.lpp-visible {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+}
+
+.lpp-root .lpp-status.lpp-error {
+    color: var(--lpp-error);
+}
+
+.lpp-root .lpp-status.lpp-success {
+    color: var(--lpp-success);
+}
+
+.lpp-root .lpp-status-action {
+    color: var(--lpp-text);
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+    padding: 4px 2px; /* larger hit area */
+    border-radius: 4px;
+}
+
+.lpp-root .lpp-status-action::before {
+    content: '· ';
+    color: var(--lpp-muted);
+    text-decoration: none;
+    display: inline-block;
+    margin-right: 4px;
+}
+
+/* ── Motion: only when the user has not asked for less ── */
+
+@media (prefers-reduced-motion: no-preference) {
+    .lpp-root .lpp-status {
+        transition: opacity 0.2s ease, visibility 0.2s;
     }
 
-    to {
-        opacity: 1;
-        transform: scale(1);
+    .lpp-root .lpp-fab.lpp-loading::after {
+        border-color: transparent;
+        border-top-color: var(--lpp-on-accent);
+        animation: lpp-spin 0.6s linear infinite;
     }
+
+    .lpp-root .lpp-fab-main.lpp-sparkle {
+        animation: lpp-sparkle-burst 0.45s ease-out;
+    }
+
+    .lpp-root .lpp-sparkle-particle {
+        position: fixed;
+        z-index: 2147483647;
+        pointer-events: none;
+        font-size: 10px;
+        animation: lpp-particle-fly 0.55s ease-out forwards;
+    }
+}
+
+/* Particles are created only without reduced motion; hide any stragglers regardless. */
+@media (prefers-reduced-motion: reduce) {
+    .lpp-root .lpp-sparkle-particle {
+        display: none;
+    }
+}
+
+@keyframes lpp-spin {
+    to { rotate: 360deg; }
+}
+
+@keyframes lpp-sparkle-burst {
+    0% { scale: 0.85; }
+    50% { scale: 1.25; }
+    100% { scale: 1; }
+}
+
+@keyframes lpp-particle-fly {
+    0% { opacity: 1; transform: translate(0, 0) scale(1); }
+    100% { opacity: 0; transform: translate(var(--dx), var(--dy)) scale(0.2); }
 }

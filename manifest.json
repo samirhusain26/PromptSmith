@@ -1,12 +1,14 @@
 {
     "manifest_version": 3,
     "name": "PromptSmith",
-    "version": "2.0",
+    "version": "2.1",
+    "minimum_chrome_version": "138",
     "description": "Polish your prompts with AI. Use Gemini Nano locally or cloud APIs (Gemini, Groq). Works on ChatGPT, Claude, & Gemini.",
     "author": "PromptSmith",
     "permissions": [
         "storage",
-        "activeTab"
+        "activeTab",
+        "offscreen"
     ],
     "host_permissions": [
         "https://chat.openai.com/*",
@@ -45,6 +47,14 @@
         "default_title": "PromptSmith Settings",
         "default_icon": "icons/icon.png"
     },
+    "commands": {
+        "polish-prompt": {
+            "suggested_key": {
+                "default": "Alt+Shift+P"
+            },
+            "description": "Polish the current prompt"
+        }
+    },
     "icons": {
         "16": "icons/icon.png",
         "48": "icons/icon.png",
@@ -53,8 +63,7 @@
     "web_accessible_resources": [
         {
             "resources": [
-                "prompts.js",
-                "PRIVACY_POLICY.md"
+                "prompts.js"
             ],
             "matches": [
                 "https://chat.openai.com/*",

@@ -1,188 +1,60 @@
-# ✨ PromptSmith v2.0
+# ✨ PromptSmith v2.1
 
-> **Privacy-first AI prompt refinement for Chrome.**
+> **Privacy-first prompt refinement for Chrome.** Polish your prompt before you send it to ChatGPT, Claude or Gemini.
 
-PromptSmith is a Chrome Extension that intelligently polishes your prompts before you send them to AI agents like ChatGPT, Claude, or Gemini.
-
-It features a **Smart AI Mode** that automatically chooses the best privacy/performance balance by default (you can also manually lock it to Cloud or Local mode):
-1. **Cloud Speed**: Uses your API keys (Gemini or Groq) for instant results.
-2. **Local Privacy**: Uses **Gemini Nano** (built into Chrome) for 100% on-device processing.
-
----
-
-## Table of Contents
-
-- [Features](#features)
-- [Privacy Architecture](#-privacy-architecture)
-- [Smart AI Modes](#-smart-ai-modes)
-- [Persona System](#-persona-system)
-- [Supported Sites](#-supported-sites)
-- [Installation](#-installation)
-- [Usage](#-usage)
-- [Configuration](#-configuration)
-- [Requirements](#-requirements)
-- [Troubleshooting](#-troubleshooting)
-- [License](#license)
-
----
+PromptSmith runs either **on-device** (Gemini Nano, built into Chrome) or **directly against a cloud API with your own key** (Gemini or Groq). There is no PromptSmith server and no analytics.
 
 ## Features
 
-| Feature | Description |
-|---------|-------------|
-| **✨ Smart AI Mode** | Auto-selects Cloud API for speed or Local Nano for privacy based on availability |
-| **🚀 Multi-Model Support** | **Gemini 2.0/3.0** (Google) and **Llama 3.1/3.3** (Groq) supported out of the box |
-| **🎭 4 Personas** | Polisher, Developer, Thinker, and Custom prompt transformation modes |
-| **🎯 Native Integration** | Injects a polished button directly into ChatGPT, Claude, and Gemini interfaces |
-| **⚙️ Fully Customizable** | Edit system prompts per-persona or create your own |
-| **🔐 Privacy-First** | Zero data collection. Keys stored locally in Chrome Sync. |
-| **📜 Prompt History** | Track your last 10 polished prompts with timestamps |
+- **Polish button** on ChatGPT, Claude and Gemini, with a chevron menu to switch persona. It is draggable (position is remembered per site; the menu has **Reset position**).
+- **Keyboard shortcut**: `Alt+Shift+P` polishes the prompt box (Settings → Keyboard shortcut opens `chrome://extensions/shortcuts` to change it).
+- **Polish selection**: select part of your prompt and polish just that part; only the selection is replaced.
+- **Undo**: after each polish a "Done" toast offers **Undo** for about 6 seconds to restore your original text.
+- **Personas**: Editor, Brainstormer, Developer, Thinker, or your own Custom prompt. All editable in Settings. See [PERSONAS.md](PERSONAS.md).
+- **History**: the last 10 polished prompts, stored locally. Turn it off in Settings → History and nothing is saved; you can also clear it there.
+- **Actionable errors**: a missing or invalid key, a rate limit, or a model that still needs downloading each tell you what to do next, with an **Open settings** button that jumps to the right section.
 
----
+## Install
 
-## 🔒 Privacy Architecture
+1. Clone or download this repo.
+2. Open `chrome://extensions` and enable **Developer mode**.
+3. **Load unpacked** and select the `PromptSmith` folder.
+4. Onboarding (Welcome → Cloud key or Local download → Done, skippable) opens in Settings; pick a provider below.
 
-PromptSmith is designed with a **privacy-by-default** philosophy.
+To build a store-ready zip: `bash scripts/package.sh` (writes `dist/PromptSmith-<version>.zip`).
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    AI Data Flow                                 │
-├─────────────────────────────────────────────────────────────────┤
-│  Option 1: Google Gemini API (Cloud)      → HTTPS to Google     │
-│  Option 2: Groq API (Cloud)               → HTTPS to Groq       │
-│  Option 3: Gemini Nano (Device)           → NEVER leaves device │
-└─────────────────────────────────────────────────────────────────┘
-```
+## Choose a provider
 
-- **No Middleman**: We do not run a backend server. Your data goes directly from your browser to the provider (or stays on your browser).
-- **Local Keys**: API keys are stored in `chrome.storage.sync` (encrypted by Google if Sync Passphrase is on).
-- **Open Source**: You can inspect the code to verify no analytics are sent.
+| | Cloud (Gemini / Groq) | Local (Gemini Nano) |
+|---|---|---|
+| Setup | Paste your API key in Settings | Click **Download local model** in Settings |
+| Speed | ~1s | ~3-8s |
+| Privacy | Prompt is sent to the provider | Never leaves your device |
+| Needs | Internet | Desktop Chrome 138+ with the Prompt API, ~2GB free disk |
 
----
+**Local model:** no `chrome://flags` steps. In Settings → Provider, choose **Local (on device)** and click **Download local model**; a progress bar shows the download. If the model is unavailable, Settings says why (unsupported Chrome/hardware, or low disk space). Use **Test connection** to check any provider.
 
-## 🤖 Smart AI Modes
+**Cloud keys:** get a free key from [Google AI Studio](https://aistudio.google.com/app/apikey) or the [Groq Console](https://console.groq.com/keys). Keys are stored in `chrome.storage.sync`.
 
-The extension uses a "Smart Mode" logic to determine how to process your prompt:
+### Models
 
-| Priority | Mode | Condition | Pros/Cons |
-|----------|------|-----------|-----------|
-| **1** | **Cloud** | API Key is set (Gemini or Groq) | ✅ Fastest (1s)<br>✅ Smartest Models (Gemini 1.5/2.0, Llama 3.3)<br>❌ Data sent to provider |
-| **2** | **Local** | No Key + Gemini Nano available | ✅ 100% Private<br>✅ Completely Free<br>❌ Slower (3-8s)<br>❌ Requires Chrome 128+ & Download |
-| **3** | **Fallback** | Neither available | ❌ Prompts user to setup in Settings |
+- **Gemini:** Gemini 3.5 Flash-Lite (default), Gemini 3.6 Flash, Gemini 3.8 Flash
+- **Groq:** GPT-OSS 20B (default), GPT-OSS 120B
 
-### Supported Cloud Models
-- **Google Gemini**:
-  - `Gemini 3 Flash` (Newest, Experimental Preview)
-  - `Gemini 2.5 Flash` (Balanced Speed & Logic)
-  - `Gemini 2.0 Flash` (Reliable Utility)
-- **Groq (Llama)**:
-  - `Llama 3.3 70B Versatile` (Smartest Open Source)
-  - `Llama 3.1 8B Instant` (Fastest)
-  - `GPT-OSS 120B` (High reasoning)
-  - `GPT-OSS 20B` (Efficient Mid-Range)
+(The list in Settings is authoritative: `constants.js` → `CLOUD_MODELS`.)
 
----
+## Troubleshooting
 
-## 🎭 Persona System
+- **No button:** refresh the tab and check the site is enabled in Settings → Sites.
+- **"Add an API key" / "Invalid key":** open Settings → Provider and paste a valid key.
+- **"Rate limited":** wait the suggested seconds, or switch model or provider.
+- **"Model needs download" / "Downloading":** open Settings and download the local model, or wait for it to finish.
+- **"Local model unavailable":** your Chrome or hardware can't run Gemini Nano; use a cloud provider.
 
-PromptSmith offers 4 specialized personas for different prompt transformation needs:
+## More
 
-| Persona | Icon | Focus Area | Framework/Logic |
-|---------|------|------------|-----------------|
-| **Polisher** | ✨ | **Grammar & Clarity** | Professional editing for technical documentation. |
-| **Developer** | 💻 | **Code & Data** | **KERNEL Framework**: XML-tagged, optimized for LLM inference. |
-| **Thinker** | 🧠 | **Reasoning** | **DEPTH Framework**: ReAct Loop & Tree of Thoughts simulation. |
-| **Custom** | ⚙️ | **Yours** | Fully customizable from the Settings page. |
-
-> [!TIP]
-> You can edit the system instructions for **any** persona in the Options page. Changes are saved per-persona.
-
----
-
-## 🚀 Installation
-
-### 1. Load the Extension
-1. Clone or download this repository.
-2. Open `chrome://extensions`.
-3. Enable **Developer mode** (top right).
-4. Click **Load unpacked** and select the `PromptSmith` folder.
-
-### 2. Configure Local AI (Privacy Mode)
-*Requires Chrome 128+ on Desktop (Mac/Windows/Linux).*
-
-**Note**: The PromptSmith Options page now includes helpful **Copy** buttons next to these URLs for easy setup.
-
-1. **Enable Flags**: Go to `chrome://flags` and set:
-   - `Optimization Guide On Device Model`: **Enabled BypassPerfRequirement**
-   - `Prompt API for Gemini Nano`: **Enabled**
-   
-   *(Copy and paste these into the address bar)*
-   ```text
-   chrome://flags/#optimization-guide-on-device-model
-   chrome://flags/#prompt-api-for-gemini-nano
-   ```
-2. **Relaunch Chrome**.
-3. **Download Model**:
-   - Go to `chrome://components`.
-   - Find **Optimization Guide On Device Model**.
-   - Click **Check for update**.
-   - Wait for it to download (~1.7GB). Version will change from `0.0.0.0` when done.
-
-### 3. Configure Cloud AI (Performance Mode)
-*Best for speed and model quality.*
-
-**Option A: Gemini (Google)**
-1. Get a **Free Key** at [Google AI Studio](https://aistudio.google.com/app/apikey).
-2. Open PromptSmith Settings -> **Cloud Settings**.
-3. Select **Gemini** and paste your key.
-
-**Option B: Groq (Llama/Mixtral)**
-1. Get a **Free Key** at [Groq Console](https://console.groq.com/keys).
-2. Open PromptSmith Settings -> **Cloud Settings**.
-3. Select **Groq**, paste key, and choose your model (e.g., Llama 3.3).
-
----
-
-## ⚙️ Configuration
-
-Click the extension icon to open the **Settings Dashboard**:
-
-- **System Prompt Editor**: live-edit the instructions for the current persona.
-- **Smart Status Card**: Shows if you are running on Local (Nano) or Cloud (API).
-- **Cloud Settings**: Switch providers (Gemini/Groq) and models.
-- **Site Toggles**: Enable/Disable the extension for specific sites (ChatGPT, Claude, Gemini).
-- **History**: View your last 10 refined prompts.
-
----
-
-## 📋 Requirements
-
-| Requirement | Local Mode (Nano) | Cloud Mode (API) |
-|-------------|-------------------|------------------|
-| **Chrome Version** | 128+ | Any modern version |
-| **OS** | Windows, Mac, Linux | Any |
-| **Disk Space** | ~2GB (for model) | Negligible |
-| **Internet** | **Offline Capable** | Required |
-| **Cost** | Free | Free Tier / Pay-as-you-go |
-
----
-
-## ❓ Troubleshooting
-
-**"Button doesn't appear on ChatGPT"**
-- Refresh the page.
-- Check if `ChatGPT` is enabled in Extension Settings -> Enabled Sites.
-
-**"Local AI says 'Download Required'"**
-- Go to `chrome://components` and check "Optimization Guide On Device Model".
-- Ensure you have enough disk space.
-- If it says "Updater error", try restarting Chrome or your computer.
-
-**"Cloud API Error"**
-- Check if your API key is valid.
-- Gemini Free Tier has rate limits; if you hit them, wait a minute or switch to Groq.
-
----
+[PERSONAS.md](PERSONAS.md) · [PROMPTING_FLOW.md](PROMPTING_FLOW.md) · [PRIVACY_POLICY.md](PRIVACY_POLICY.md) · [CHANGELOG.md](CHANGELOG.md)
 
 ## License
+
 MIT
