@@ -4,6 +4,8 @@
 
 PromptSmith runs either **on-device** (Gemini Nano, built into Chrome) or **directly against a cloud API with your own key** (Gemini or Groq). There is no PromptSmith server and no analytics.
 
+**Project page:** [PromptSmith on samirhusain.info](https://www.samirhusain.info/artifacts/promptsmith)
+
 ![PromptSmith](assets/store/store-1-hero.png)
 
 | On the page | Toolbar pop-up | Settings |
